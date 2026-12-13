@@ -14,6 +14,9 @@ library. It does NOT contain, vendor or redistribute DrawVerse source code.
 The kernel and the DrawVerse application are separate works by their own
 authors, licensed under CC BY-NC-SA 4.0 (see the DrawVerse repository LICENSE).
 
+Upstream project: DrawVerse
+  https://github.com/MoHanFox/DrawVerse
+
 Kernel crates consumed as libraries:
   paint-core, paint-ops, paint-task, paint-render, paint-storage, paint-io,
   paint-ffi

@@ -33,4 +33,4 @@ a public issue. Include:
 
 There is no bounty and no guaranteed response time. Kernel-level issues
 (painting correctness, crashes inside `paint-core`) belong to the upstream
-DrawVerse project, not here.
+DrawVerse project (<https://github.com/MoHanFox/DrawVerse>), not here.

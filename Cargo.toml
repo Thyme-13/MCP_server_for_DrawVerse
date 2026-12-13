@@ -11,6 +11,9 @@ publish = false
 # intentionally OUTSIDE the core workspace (DrawVerse/core/Cargo.toml). It is a
 # separate work that links the kernel crates as libraries; no kernel or UI source
 # is modified.
+#
+# Upstream https://github.com/MoHanFox/DrawVerse must be cloned to ../DrawVerse
+# before building; the dependencies below are path-only on purpose.
 [dependencies]
 paint-core = { path = "../DrawVerse/core/crates/paint-core" }
 paint-ops = { path = "../DrawVerse/core/crates/paint-ops" }

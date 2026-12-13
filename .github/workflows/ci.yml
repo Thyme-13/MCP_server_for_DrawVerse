@@ -17,7 +17,9 @@ env:
 # (../DrawVerse/core/crates/*). A fresh GitHub checkout has no kernel, so every
 # job materialises one sibling directory first. Set the repository variable
 # DRAWVERSE_REPOSITORY (Settings > Secrets and variables > Actions > Variables)
-# to the kernel repository, or vendor the kernel into DrawVerse/ yourself.
+# to the kernel repository (e.g. MoHanFox/DrawVerse,
+# https://github.com/MoHanFox/DrawVerse), or vendor the kernel into
+# DrawVerse/ yourself.
 
 jobs:
   test:

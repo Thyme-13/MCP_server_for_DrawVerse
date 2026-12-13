@@ -6,7 +6,8 @@ rules are about **not breaking that boundary**.
 
 ## Ground rules
 
-1. **Never modify `DrawVerse/`.** The kernel and the Qt/QML UI are upstream.
+1. **Never modify `DrawVerse/`.** The kernel and the Qt/QML UI are upstream:
+   <https://github.com/MoHanFox/DrawVerse>.
    The author of this bridge is not the author of the kernel, and the kernel is
    not maintained in step with this project. If a feature needs kernel work,
    open an issue describing the missing API instead of patching the kernel.
@@ -29,7 +30,7 @@ The kernel must exist as a sibling directory:
 
 ```
 parent/
-├── DrawVerse/            # upstream checkout (kernel + UI)
+├── DrawVerse/            # upstream checkout: https://github.com/MoHanFox/DrawVerse
 └── MCP_server_for_DrawVerse/     # this project
 ```
 

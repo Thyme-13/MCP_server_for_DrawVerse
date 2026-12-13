@@ -10,6 +10,9 @@ DrawVerse 绘画内核的无界面 MCP Server（stdio transport）。它把内�
 - 所有文档修改都通过内核公开的 `paint_core::Document` API；本 crate 负责参数校验、
   枚举映射与文件落盘。
 
+上游项目：[MoHanFox/DrawVerse](https://github.com/MoHanFox/DrawVerse)（内核 + Qt/QML 界面，
+CC BY-NC-SA 4.0）。本仓库只提供桥接层，构建前需要该仓库的同级检出，见「环境要求」。
+
 前置可行性的源码级证据见 [`docs/feasibility.md`](docs/feasibility.md)。
 
 ## 状态
@@ -43,13 +46,15 @@ International）。完整许可文本见 [`LICENSE`](LICENSE)，上游署名与�
 
 - Rust ≥ 1.85（与内核 workspace 的 `rust-version` 一致）
 - 同级目录存在 DrawVerse 检出：`../DrawVerse/core/crates/*`
+  （`git clone https://github.com/MoHanFox/DrawVerse.git`）
 - 不需要 Qt、GPU、CMake
 
 目录布局：
 
 ```
 <任意父目录>/
-├── DrawVerse/            # 上游检出（内核 + UI）
+├── DrawVerse/                    # 上游检出（内核 + UI）
+│                                 # https://github.com/MoHanFox/DrawVerse
 └── MCP_server_for_DrawVerse/     # 本 crate
 ```
 
