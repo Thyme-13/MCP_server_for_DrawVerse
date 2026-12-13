@@ -1,0 +1,4 @@
+# Build artefacts are written outside the source tree so that a checkout stays
+# clean. Paths are resolved relative to this crate's root.
+[build]
+target-dir = "../.cache/mcp-server-for-drawverse-target"

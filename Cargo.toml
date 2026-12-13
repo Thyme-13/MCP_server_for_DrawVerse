@@ -1,0 +1,36 @@
+[package]
+name = "mcp-server-for-drawverse"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.85"
+description = "Standalone headless stdio MCP server driving the DrawVerse painting kernel"
+license = "CC-BY-NC-SA-4.0"
+publish = false
+
+# This crate lives next to the DrawVerse checkout (a sibling directory) and is
+# intentionally OUTSIDE the core workspace (DrawVerse/core/Cargo.toml). It is a
+# separate work that links the kernel crates as libraries; no kernel or UI source
+# is modified.
+[dependencies]
+paint-core = { path = "../DrawVerse/core/crates/paint-core" }
+paint-ops = { path = "../DrawVerse/core/crates/paint-ops" }
+paint-task = { path = "../DrawVerse/core/crates/paint-task" }
+paint-render = { path = "../DrawVerse/core/crates/paint-render" }
+paint-storage = { path = "../DrawVerse/core/crates/paint-storage" }
+paint-io = { path = "../DrawVerse/core/crates/paint-io" }
+# Only the ABI crate is pulled in; the optional wgpu backend stays off so the
+# bridge never needs a GPU or a graphics runtime. Qt is not involved anywhere.
+paint-ffi = { path = "../DrawVerse/core/crates/paint-ffi", default-features = false }
+serde = { version = "=1.0.229", features = ["derive"] }
+serde_json = "=1.0.154"
+
+[dev-dependencies]
+# Verification only: decode the exported PNG and assert it has real pixels.
+image = { version = "=0.25.8", default-features = false, features = ["png"] }
+tempfile = "=3.27.0"
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[lints.clippy]
+all = "warn"

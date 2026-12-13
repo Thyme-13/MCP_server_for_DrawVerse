@@ -1,0 +1,17 @@
+# Rust build output. `.cargo/config.toml` redirects this to ../.cache/, so the
+# entry only matters when the config is bypassed (e.g. CARGO_TARGET_DIR set).
+/target/
+
+# Runtime output, in case an older checkout or a manual run creates it here.
+/out/
+
+# Editor / OS noise
+.idea/
+.vscode/
+*.swp
+.DS_Store
+Thumbs.db
+
+# Local crash and log files
+*.log
+*.pdb

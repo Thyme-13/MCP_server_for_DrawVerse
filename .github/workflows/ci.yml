@@ -1,0 +1,120 @@
+name: CI
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: 1
+
+# This crate links the DrawVerse kernel through path dependencies
+# (../DrawVerse/core/crates/*). A fresh GitHub checkout has no kernel, so every
+# job materialises one sibling directory first. Set the repository variable
+# DRAWVERSE_REPOSITORY (Settings > Secrets and variables > Actions > Variables)
+# to the kernel repository, or vendor the kernel into DrawVerse/ yourself.
+
+jobs:
+  test:
+    name: test (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest, macos-latest]
+    steps:
+      - name: Check out this repository
+        uses: actions/checkout@v4
+
+      - name: Check out the DrawVerse kernel beside it
+        uses: actions/checkout@v4
+        continue-on-error: true
+        with:
+          repository: ${{ vars.DRAWVERSE_REPOSITORY }}
+          path: DrawVerse
+
+      - name: Require the kernel checkout
+        shell: bash
+        run: |
+          if [ ! -f DrawVerse/core/Cargo.toml ]; then
+            echo "::error::DrawVerse kernel missing. Set the DRAWVERSE_REPOSITORY repository variable."
+            exit 1
+          fi
+
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Build
+        run: cargo build --locked --all-targets
+
+      - name: Test
+        run: cargo test --locked
+
+      - name: End-to-end demo (must produce a non-empty PNG)
+        run: cargo run --locked --example pipeline
+
+      - name: Verify the demo artefact
+        shell: bash
+        run: test -s ../out/pipeline.png
+
+  lint:
+    name: fmt + clippy
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/checkout@v4
+        continue-on-error: true
+        with:
+          repository: ${{ vars.DRAWVERSE_REPOSITORY }}
+          path: DrawVerse
+
+      - name: Require the kernel checkout
+        shell: bash
+        run: |
+          if [ ! -f DrawVerse/core/Cargo.toml ]; then
+            echo "::error::DrawVerse kernel missing. Set the DRAWVERSE_REPOSITORY repository variable."
+            exit 1
+          fi
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+
+      - name: rustfmt
+        run: cargo fmt --all -- --check
+
+      - name: clippy
+        run: cargo clippy --all-targets --locked -- -D warnings
+
+  msrv:
+    name: minimum supported Rust (1.85)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/checkout@v4
+        continue-on-error: true
+        with:
+          repository: ${{ vars.DRAWVERSE_REPOSITORY }}
+          path: DrawVerse
+
+      - name: Require the kernel checkout
+        shell: bash
+        run: |
+          if [ ! -f DrawVerse/core/Cargo.toml ]; then
+            echo "::error::DrawVerse kernel missing. Set the DRAWVERSE_REPOSITORY repository variable."
+            exit 1
+          fi
+
+      - uses: dtolnay/rust-toolchain@1.85.0
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Build on the declared MSRV
+        run: cargo build --locked

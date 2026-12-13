@@ -1,0 +1,13 @@
+{
+  "mcpServers": {
+    "drawverse": {
+      "command": "<parent-dir>/.cache/mcp-server-for-drawverse-target/debug/mcp-server-for-drawverse.exe",
+      "args": [
+        "--export-root",
+        "<parent-dir>/out",
+        "--max-points",
+        "100000"
+      ]
+    }
+  }
+}

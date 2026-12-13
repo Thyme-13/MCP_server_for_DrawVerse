@@ -1,0 +1,36 @@
+MCP_server_for_DrawVerse
+Copyright (C) 2026 the MCP_server_for_DrawVerse contributors
+
+This work is licensed under the Creative Commons
+Attribution-NonCommercial-ShareAlike 4.0 International License.
+The full licence text is in LICENSE (SPDX: CC-BY-NC-SA-4.0).
+
+-----------------------------------------------------------------------
+Upstream attribution
+-----------------------------------------------------------------------
+
+This program links against the DrawVerse painting kernel at runtime, as a
+library. It does NOT contain, vendor or redistribute DrawVerse source code.
+The kernel and the DrawVerse application are separate works by their own
+authors, licensed under CC BY-NC-SA 4.0 (see the DrawVerse repository LICENSE).
+
+Kernel crates consumed as libraries:
+  paint-core, paint-ops, paint-task, paint-render, paint-storage, paint-io,
+  paint-ffi
+
+If you redistribute the kernel code itself, or distribute derivative code
+that contains or adapts kernel source, the ShareAlike clause applies: your
+distribution must carry the same licence. The NonCommercial clause applies to
+this work and to the kernel: no commercial use.
+
+-----------------------------------------------------------------------
+Third-party components
+-----------------------------------------------------------------------
+
+  serde, serde_json          MIT OR Apache-2.0
+  image (dev-only)           MIT OR Apache-2.0
+  tempfile (dev-only)        MIT OR Apache-2.0
+  zip / quick-xml / sha2 /
+  brushkit-abr  (transitive through paint-io, see `cargo tree`)
+
+Run `cargo tree` for the exact dependency set of a given build.

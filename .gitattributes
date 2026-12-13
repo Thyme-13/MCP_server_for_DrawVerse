@@ -1,0 +1,22 @@
+# Normalise line endings in the repository; check out with the platform default.
+* text=auto eol=lf
+
+*.rs      text eol=lf
+*.toml    text eol=lf
+*.md      text eol=lf
+*.json    text eol=lf
+*.yml     text eol=lf
+*.yaml    text eol=lf
+
+# Binary artefacts must never be normalised.
+*.png     binary
+*.jpg     binary
+*.jpeg    binary
+*.webp    binary
+*.ora     binary
+*.exe     binary
+*.dll     binary
+*.pdb     binary
+
+# Keep the lockfile diffable and generated files out of review noise.
+Cargo.lock      text eol=lf -diff linguist-generated
