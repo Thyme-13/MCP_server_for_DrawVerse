@@ -41,6 +41,11 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Changed
 
+- CI no longer requires a repository variable to run: the kernel checkout
+  defaults to `MoHanFox/DrawVerse` and `DRAWVERSE_REPOSITORY` only overrides it.
+  Every job was failing at "Require the kernel checkout" while the variable was
+  unset.
+
 - **Tools now run on a worker thread.** A reader thread parses stdin, the worker
   owns the bridge and executes one tool at a time, and the main thread
   multiplexes both, so `ping`, `tools/list` and `notifications/cancelled` keep

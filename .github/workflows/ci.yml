@@ -15,11 +15,10 @@ env:
 
 # This crate links the DrawVerse kernel through path dependencies
 # (../DrawVerse/core/crates/*). A fresh GitHub checkout has no kernel, so every
-# job materialises one sibling directory first. Set the repository variable
-# DRAWVERSE_REPOSITORY (Settings > Secrets and variables > Actions > Variables)
-# to the kernel repository (e.g. MoHanFox/DrawVerse,
-# https://github.com/MoHanFox/DrawVerse), or vendor the kernel into
-# DrawVerse/ yourself.
+# job materialises one sibling directory first. It defaults to the upstream
+# repository; set the repository variable DRAWVERSE_REPOSITORY
+# (Settings > Secrets and variables > Actions > Variables) to point jobs at a
+# fork or a pinned mirror instead, or vendor the kernel into DrawVerse/ yourself.
 
 jobs:
   test:
@@ -37,14 +36,14 @@ jobs:
         uses: actions/checkout@v4
         continue-on-error: true
         with:
-          repository: ${{ vars.DRAWVERSE_REPOSITORY }}
+          repository: ${{ vars.DRAWVERSE_REPOSITORY || 'MoHanFox/DrawVerse' }}
           path: DrawVerse
 
       - name: Require the kernel checkout
         shell: bash
         run: |
           if [ ! -f DrawVerse/core/Cargo.toml ]; then
-            echo "::error::DrawVerse kernel missing. Set the DRAWVERSE_REPOSITORY repository variable."
+            echo "::error::DrawVerse kernel missing: check the checkout step above (repository variable DRAWVERSE_REPOSITORY, default MoHanFox/DrawVerse)."
             exit 1
           fi
 
@@ -73,14 +72,14 @@ jobs:
       - uses: actions/checkout@v4
         continue-on-error: true
         with:
-          repository: ${{ vars.DRAWVERSE_REPOSITORY }}
+          repository: ${{ vars.DRAWVERSE_REPOSITORY || 'MoHanFox/DrawVerse' }}
           path: DrawVerse
 
       - name: Require the kernel checkout
         shell: bash
         run: |
           if [ ! -f DrawVerse/core/Cargo.toml ]; then
-            echo "::error::DrawVerse kernel missing. Set the DRAWVERSE_REPOSITORY repository variable."
+            echo "::error::DrawVerse kernel missing: check the checkout step above (repository variable DRAWVERSE_REPOSITORY, default MoHanFox/DrawVerse)."
             exit 1
           fi
 
@@ -104,14 +103,14 @@ jobs:
       - uses: actions/checkout@v4
         continue-on-error: true
         with:
-          repository: ${{ vars.DRAWVERSE_REPOSITORY }}
+          repository: ${{ vars.DRAWVERSE_REPOSITORY || 'MoHanFox/DrawVerse' }}
           path: DrawVerse
 
       - name: Require the kernel checkout
         shell: bash
         run: |
           if [ ! -f DrawVerse/core/Cargo.toml ]; then
-            echo "::error::DrawVerse kernel missing. Set the DRAWVERSE_REPOSITORY repository variable."
+            echo "::error::DrawVerse kernel missing: check the checkout step above (repository variable DRAWVERSE_REPOSITORY, default MoHanFox/DrawVerse)."
             exit 1
           fi
 
