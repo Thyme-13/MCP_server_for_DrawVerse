@@ -38,12 +38,6 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   `CONTRIBUTING.md`, issue/PR templates, `.gitattributes`, `.editorconfig`,
   `rustfmt.toml`, and a CI workflow (build + test + demo on Windows/Linux/macOS,
   fmt + clippy, MSRV 1.88).
-- **Prebuilt binaries.** `.github/workflows/release.yml` builds `--release` on
-  Windows / Linux / macOS and, for a `v<version>` tag, publishes one zip per
-  platform to the GitHub Release. Each zip carries the executable, `LICENSE`,
-  `NOTICE` and `claude-desktop.example.json`. Using the server no longer requires
-  a Rust toolchain or a kernel checkout. The tag must equal the crate version;
-  a manual `workflow_dispatch` run only produces workflow artefacts.
 
 ### Changed
 
@@ -80,9 +74,9 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Documented
 
-- README gained an installation section for the release zips, including the two
-  platform caveats a zip cannot encode (Unix executable bit, macOS quarantine
-  attribute), and spells out where `DRAWVERSE_REPOSITORY` lives.
+- README spells out where the optional `DRAWVERSE_REPOSITORY` repository
+  variable lives (Settings → Secrets and variables → Actions → Variables) and
+  what to put in it, instead of only naming the variable.
 - README's verification record shows the current `cargo test --locked` counts
   (17 contract + 4 unit) instead of the stale `10 passed`.
 - `docs/feasibility.md` records the pre-implementation probe: the headless,

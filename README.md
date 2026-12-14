@@ -59,26 +59,6 @@ International）。完整许可文本见 [`LICENSE`](LICENSE)，上游署名与�
 └── MCP_server_for_DrawVerse/     # 本 crate
 ```
 
-## 安装（预编译二进制）
-
-Releases 页面提供每个平台的压缩包，解压即用：不需要 Rust 工具链、不需要检出内核、
-不需要 Qt。压缩包命名为 `mcp-server-for-drawverse_<version>_<os>_<arch>.zip`
-（`os` 为 `windows` / `linux` / `macos`，`arch` 为 `x64` / `arm64`），内含：
-
-```
-mcp-server-for-drawverse_0.1.0_windows_x64/
-├── mcp-server-for-drawverse.exe       # 服务端本体
-├── claude-desktop.example.json        # 挂载配置样例（需填绝对路径）
-├── LICENSE
-└── NOTICE
-```
-
-- macOS / Linux 解压后 `chmod +x mcp-server-for-drawverse`：zip 在打包时不保留 Unix 可执行位。
-- macOS 从浏览器下载的二进制带 quarantine 标记，首次运行前需
-  `xattr -d com.apple.quarantine mcp-server-for-drawverse`。
-- 预编译产物在构建时静态链接内核 crate，因此**内核版本由该 release 决定**。
-  需要跟随某个内核提交或自行修改内核时，按下一节从源码构建。
-
 ## 构建与运行
 
 ```bash
@@ -112,7 +92,7 @@ cargo run --                  # 启动 stdio MCP Server，等待 JSON-RPC
 `Cargo.lock` 已提交且需保留。内核将 `serde` 固定为 `=1.0.229`，该版本在 crates.io 已被
 标记 yanked；只有锁文件中记录该版本时依赖解析才能通过。删除锁文件会导致构建失败。
 
-### CI 与发布
+### CI
 
 `.github/workflows/ci.yml` 包含三组任务：`build + test + example`（Windows / Linux / macOS）、
 `fmt + clippy -D warnings`、MSRV 1.88。内核通过路径依赖引入（`../DrawVerse/core/crates/*`），
@@ -121,11 +101,6 @@ cargo run --                  # 启动 stdio MCP Server，等待 JSON-RPC
 （形如 `owner/repo`）可改为 fork 或镜像；两者都不可用时，任务会在
 “Require the kernel checkout” 步骤以明确错误退出。平台验证情况：Windows 有本地实测记录，
 Linux / macOS 仅由 CI 覆盖。
-
-`.github/workflows/release.yml` 负责出预编译产物。推送 `v<version>` 形式的 tag 时，它先在
-Ubuntu 上跑一遍 `cargo test --locked`，再在三个平台构建 `--release`，打包成上一节的 zip
-上传到该 tag 的 Release；tag 必须与 `Cargo.toml` 的 `version` 一致，否则任务在早期失败。
-手动触发（`workflow_dispatch`）只产出 workflow artifact，不创建 Release。
 
 `DRAWVERSE_REPOSITORY` 是仓库变量，位置在：仓库页面 → **Settings** → **Secrets and variables**
 → **Actions** → **Variables** 标签页 → **New repository variable**，Name 填
@@ -157,19 +132,8 @@ Ubuntu 上跑一遍 `cargo test --locked`，再在三个平台构建 `--release`
 }
 ```
 
-使用预编译产物时，把 `command` 直接指向解压出的可执行文件，`--export-root` 换成任意
-存在或可创建的目录（发布包内的 `claude-desktop.example.json` 即此形态）：
-
-```json
-{
-  "mcpServers": {
-    "drawverse": {
-      "command": "<extract-dir>/mcp-server-for-drawverse_0.1.0_windows_x64/mcp-server-for-drawverse.exe",
-      "args": ["--export-root", "<extract-dir>/out"]
-    }
-  }
-}
-```
+若要用优化构建，执行 `cargo build --release` 后把上例路径中的 `debug` 换成 `release`；
+`--export-root` 可换成任意已存在或可创建的目录。
 
 - `command` 必须是可执行文件的绝对路径，且不要经 shell 包装：stdout 承载协议帧。
 - 路径分隔符用 `/` 即可，Windows 同样接受。
@@ -312,7 +276,7 @@ MCP_server_for_DrawVerse/
 ├── LICENSE / NOTICE
 ├── README.md / CHANGELOG.md / CONTRIBUTING.md / SECURITY.md
 ├── rustfmt.toml / .editorconfig / .gitattributes / .gitignore
-├── .github/                      # ci.yml / release.yml、issue 与 PR 模板
+├── .github/                      # CI 工作流、issue 与 PR 模板
 ├── src/
 │   ├── main.rs                   # CLI 与 --self-check
 │   ├── mcp.rs                    # stdio JSON-RPC / MCP 协议
