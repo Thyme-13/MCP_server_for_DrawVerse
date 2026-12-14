@@ -45,7 +45,7 @@ International）。完整许可文本见 [`LICENSE`](LICENSE)，上游署名与�
 
 ## 环境要求
 
-- Rust ≥ 1.85（与内核 workspace 的 `rust-version` 一致）
+- Rust ≥ 1.88（内核自身声明 1.85，但其 ORA 写出依赖 `zip 9.0.5`，最低要求 1.88）
 - 同级目录存在 DrawVerse 检出：`../DrawVerse/core/crates/*`
   （`git clone https://github.com/MoHanFox/DrawVerse.git`）
 - 不需要 Qt、GPU、CMake
@@ -95,7 +95,7 @@ cargo run --                  # 启动 stdio MCP Server，等待 JSON-RPC
 ### CI
 
 `.github/workflows/ci.yml` 包含三组任务：`build + test + example`（Windows / Linux / macOS）、
-`fmt + clippy -D warnings`、MSRV 1.85。内核通过路径依赖引入（`../DrawVerse/core/crates/*`），
+`fmt + clippy -D warnings`、MSRV 1.88。内核通过路径依赖引入（`../DrawVerse/core/crates/*`），
 所以 CI 在 workspace 内建立同级布局：本仓库检出到 `app/`，内核检出到 `DrawVerse/`，cargo 在
 `app/` 下运行。内核默认取自上游 `MoHanFox/DrawVerse`，仓库变量 `DRAWVERSE_REPOSITORY`
 （形如 `owner/repo`）可改为 fork 或镜像；两者都不可用时，任务会在

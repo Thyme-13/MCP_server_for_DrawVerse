@@ -2,7 +2,9 @@
 name = "mcp-server-for-drawverse"
 version = "0.1.0"
 edition = "2021"
-rust-version = "1.85"
+# The kernel declares 1.85, but its ORA writer pins zip 9.0.5, which requires
+# Rust 1.88. The effective minimum for a build of this bridge is therefore 1.88.
+rust-version = "1.88"
 description = "Standalone headless stdio MCP server driving the DrawVerse painting kernel"
 license = "CC-BY-NC-SA-4.0"
 publish = false

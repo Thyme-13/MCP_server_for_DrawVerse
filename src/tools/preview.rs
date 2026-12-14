@@ -146,7 +146,8 @@ fn run(ctx: &mut Ctx<'_>, args: Args) -> ToolResult<Value> {
 fn straighten(premultiplied: &[u8]) -> (Vec<u8>, u64) {
     let mut straight = Vec::with_capacity(premultiplied.len());
     let mut visible = 0u64;
-    for pixel in premultiplied.chunks_exact(4) {
+    // `as_chunks` is stable since 1.88, which is the declared MSRV.
+    for pixel in premultiplied.as_chunks::<4>().0 {
         let alpha = pixel[3];
         if alpha == 0 {
             straight.extend_from_slice(&[0, 0, 0, 0]);

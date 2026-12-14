@@ -37,9 +37,14 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - GitHub repository hygiene: `LICENSE` (CC BY-NC-SA 4.0), `NOTICE`, `SECURITY.md`,
   `CONTRIBUTING.md`, issue/PR templates, `.gitattributes`, `.editorconfig`,
   `rustfmt.toml`, and a CI workflow (build + test + demo on Windows/Linux/macOS,
-  fmt + clippy, MSRV 1.85).
+  fmt + clippy, MSRV 1.88).
 
 ### Changed
+
+- Declared MSRV is 1.88, not 1.85. The kernel pins `zip = "=9.0.5"` for ORA
+  export and that crate requires Rust 1.88, so 1.85 can never build the
+  dependency graph even though the kernel itself declares 1.85. The MSRV job now
+  uses 1.88.0.
 
 - CI runs from a sibling layout that matches the crate's path dependencies:
   this repository is checked out into `app/` and the kernel into `DrawVerse/`,
