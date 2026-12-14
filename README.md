@@ -47,7 +47,7 @@ International）。完整许可文本见 [`LICENSE`](LICENSE)，上游署名与�
 
 - Rust ≥ 1.88（内核自身声明 1.85，但其 ORA 写出依赖 `zip 9.0.5`，最低要求 1.88）
 - 同级目录存在 DrawVerse 检出：`../DrawVerse/core/crates/*`
-  （`git clone https://github.com/MoHanFox/DrawVerse.git`）
+  （`git clone https://github.com/MoHanFox/DrawVerse.git`；`install.py` 可代劳）
 - 不需要 Qt、GPU、CMake
 
 目录布局：
@@ -58,6 +58,27 @@ International）。完整许可文本见 [`LICENSE`](LICENSE)，上游署名与�
 │                                 # https://github.com/MoHanFox/DrawVerse
 └── MCP_server_for_DrawVerse/     # 本 crate
 ```
+
+## 快速开始（install.py）
+
+仓库根的 `install.py` 只用标准库，把「检查工具链 → 同级检出内核 → 构建 → 验证 → 输出客户端配置」
+串成一条命令：
+
+```bash
+python install.py                    # 构建 release，打印客户端配置 JSON
+python install.py --write-config     # 同时把配置合并进 Claude Desktop 配置文件
+python install.py --debug            # 改用 debug 构建
+python install.py --no-build         # 复用已有产物，只做定位与验证
+```
+
+需要 Python ≥ 3.8 与 cargo。`../DrawVerse` 不存在时脚本会 `git clone --depth 1` 上游内核
+（`--no-clone` 改为直接报错，`--kernel-repo <url>` 可换成 fork）。
+
+- 构建产物仍落在 `../.cache/mcp-server-for-drawverse-target/`，脚本不在 crate 目录内写任何文件。
+- 写配置是合并而非覆盖：只增改 `mcpServers.drawverse`，文件里其余键保留；写入前在同目录生成
+  `<文件名>.bak-<时间戳>` 备份；文件不是合法 JSON 时报错退出，原文件保持不变。
+- 结束前会实跑一次刚构建的二进制 `--version`，输出形如
+  `mcp-server-for-drawverse 0.1.0 (kernel ABI 1.86)`。
 
 ## 构建与运行
 
@@ -290,6 +311,7 @@ MCP_server_for_DrawVerse/
 │   └── tools/                    # 每个工具一个模块（schema + handler）
 ├── examples/pipeline.rs          # 端到端示例
 ├── tests/tools.rs                # 契约测试
+├── install.py                    # 一键构建与客户端配置（仅标准库）
 ├── config/claude-desktop.json
 └── docs/feasibility.md           # 前置可行性探查记录
 ```

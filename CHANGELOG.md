@@ -39,6 +39,15 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   `rustfmt.toml`, and a CI workflow (build + test + demo on Windows/Linux/macOS,
   fmt + clippy, MSRV 1.88).
 
+- `install.py` — a standard-library installer that checks the cargo version
+  (rejects anything below 1.88), clones the kernel into the sibling directory
+  when `../DrawVerse` is missing, builds with `--locked`, runs the produced
+  binary with `--version` as a smoke test, then prints the client configuration.
+  `--write-config [PATH]` merges `mcpServers.drawverse` into an existing client
+  config (other keys kept, timestamped `.bak` written first, invalid JSON left
+  untouched), `--debug` / `--no-build` / `--no-clone` / `--kernel-repo` cover the
+  remaining cases. It writes nothing inside the crate.
+
 ### Changed
 
 - Declared MSRV is 1.88, not 1.85. The kernel pins `zip = "=9.0.5"` for ORA
