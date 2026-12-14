@@ -95,11 +95,12 @@ cargo run --                  # 启动 stdio MCP Server，等待 JSON-RPC
 ### CI
 
 `.github/workflows/ci.yml` 包含三组任务：`build + test + example`（Windows / Linux / macOS）、
-`fmt + clippy -D warnings`、MSRV 1.85。内核通过路径依赖引入，因此 CI 会先把它检出到同级
-`DrawVerse/` 目录：默认检出上游 `MoHanFox/DrawVerse`，仓库变量 `DRAWVERSE_REPOSITORY`
-（形如 `owner/repo`）可改为 fork 或镜像；两者都不可用（例如内核仓库已删除）时，
-任务会在 “Require the kernel checkout” 步骤以明确错误退出。平台验证情况：Windows 有本地
-实测记录，Linux / macOS 仅由 CI 覆盖。
+`fmt + clippy -D warnings`、MSRV 1.85。内核通过路径依赖引入（`../DrawVerse/core/crates/*`），
+所以 CI 在 workspace 内建立同级布局：本仓库检出到 `app/`，内核检出到 `DrawVerse/`，cargo 在
+`app/` 下运行。内核默认取自上游 `MoHanFox/DrawVerse`，仓库变量 `DRAWVERSE_REPOSITORY`
+（形如 `owner/repo`）可改为 fork 或镜像；两者都不可用时，任务会在
+“Require the kernel checkout” 步骤以明确错误退出。平台验证情况：Windows 有本地实测记录，
+Linux / macOS 仅由 CI 覆盖。
 
 ## 挂载到 MCP 客户端
 

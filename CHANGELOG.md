@@ -41,10 +41,13 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Changed
 
-- CI no longer requires a repository variable to run: the kernel checkout
-  defaults to `MoHanFox/DrawVerse` and `DRAWVERSE_REPOSITORY` only overrides it.
-  Every job was failing at "Require the kernel checkout" while the variable was
-  unset.
+- CI runs from a sibling layout that matches the crate's path dependencies:
+  this repository is checked out into `app/` and the kernel into `DrawVerse/`,
+  so `../DrawVerse/core/crates/*` resolves. Previously the kernel landed beside
+  the workspace root while cargo looked one level above it, and every build,
+  test and clippy step failed with "no matching package named `paint-core`
+  found". The kernel checkout also defaults to `MoHanFox/DrawVerse`, with
+  `DRAWVERSE_REPOSITORY` as an override, instead of requiring the variable.
 
 - **Tools now run on a worker thread.** A reader thread parses stdin, the worker
   owns the bridge and executes one tool at a time, and the main thread

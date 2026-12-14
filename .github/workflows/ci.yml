@@ -13,12 +13,26 @@ env:
   CARGO_TERM_COLOR: always
   RUST_BACKTRACE: 1
 
-# This crate links the DrawVerse kernel through path dependencies
-# (../DrawVerse/core/crates/*). A fresh GitHub checkout has no kernel, so every
-# job materialises one sibling directory first. It defaults to the upstream
-# repository; set the repository variable DRAWVERSE_REPOSITORY
-# (Settings > Secrets and variables > Actions > Variables) to point jobs at a
-# fork or a pinned mirror instead, or vendor the kernel into DrawVerse/ yourself.
+# Layout note. This crate links the DrawVerse kernel through path dependencies
+# written as ../DrawVerse/core/crates/*, i.e. it expects the kernel to be a
+# *sibling* of the crate directory. A GitHub workspace holds one repository at
+# its root, so both are checked out as siblings inside it:
+#
+#   $GITHUB_WORKSPACE/
+#   ├── app/           this repository (cargo runs from here)
+#   └── DrawVerse/     the kernel (../DrawVerse relative to app/)
+#
+# Checking the kernel out next to the workspace root instead would leave
+# ../DrawVerse missing, and every cargo invocation would fail with
+# "no matching package named paint-core found".
+#
+# The kernel checkout defaults to the upstream repository; set the repository
+# variable DRAWVERSE_REPOSITORY (Settings > Secrets and variables > Actions >
+# Variables) to use a fork or a pinned mirror instead.
+#
+# CARGO_TARGET_DIR is set per job so artefacts stay inside the checkout and
+# Swatinem/rust-cache can cache them; the crate's own .cargo/config.toml
+# redirect (meant for local runs) is overridden by the environment.
 
 jobs:
   test:
@@ -28,11 +42,15 @@ jobs:
       fail-fast: false
       matrix:
         os: [windows-latest, ubuntu-latest, macos-latest]
+    env:
+      CARGO_TARGET_DIR: target
     steps:
-      - name: Check out this repository
+      - name: Check out this repository into app/
         uses: actions/checkout@v4
+        with:
+          path: app
 
-      - name: Check out the DrawVerse kernel beside it
+      - name: Check out the DrawVerse kernel into DrawVerse/
         uses: actions/checkout@v4
         continue-on-error: true
         with:
@@ -49,25 +67,35 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: app
 
       - name: Build
+        working-directory: app
         run: cargo build --locked --all-targets
 
       - name: Test
+        working-directory: app
         run: cargo test --locked
 
       - name: End-to-end demo (must produce a non-empty PNG)
+        working-directory: app
         run: cargo run --locked --example pipeline
 
       - name: Verify the demo artefact
         shell: bash
+        working-directory: app
         run: test -s ../out/pipeline.png
 
   lint:
     name: fmt + clippy
     runs-on: ubuntu-latest
+    env:
+      CARGO_TARGET_DIR: target
     steps:
       - uses: actions/checkout@v4
+        with:
+          path: app
 
       - uses: actions/checkout@v4
         continue-on-error: true
@@ -87,18 +115,26 @@ jobs:
         with:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: app
 
       - name: rustfmt
+        working-directory: app
         run: cargo fmt --all -- --check
 
       - name: clippy
+        working-directory: app
         run: cargo clippy --all-targets --locked -- -D warnings
 
   msrv:
     name: minimum supported Rust (1.85)
     runs-on: ubuntu-latest
+    env:
+      CARGO_TARGET_DIR: target
     steps:
       - uses: actions/checkout@v4
+        with:
+          path: app
 
       - uses: actions/checkout@v4
         continue-on-error: true
@@ -116,6 +152,9 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@1.85.0
       - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: app
 
       - name: Build on the declared MSRV
+        working-directory: app
         run: cargo build --locked
