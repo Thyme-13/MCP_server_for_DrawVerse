@@ -202,7 +202,7 @@ fn run(ctx: &mut Ctx<'_>, args: Args) -> ToolResult<Value> {
             return Err(error.into());
         }
         drawn += 1;
-        if drawn % PROGRESS_EVERY == 0 {
+        if drawn.is_multiple_of(PROGRESS_EVERY) {
             progress.report(drawn, Some(total), "stroke samples");
         }
     }

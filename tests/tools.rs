@@ -849,16 +849,15 @@ fn scratch_space_is_configured_and_reported() {
     );
     let id = doc["document_id"].as_str().unwrap();
     let info = ok(&mut bridge, "document_info", json!({ "document_id": id }));
-    // `inspect()` reports an extended-length path (`\\?\C://...`); compare the
-    // plain form so the assertion is about the location, not the prefix.
-    let plain = |path: &str| {
-        path.strip_prefix(r"\\?\")
-            .unwrap_or(path)
-            .replace('\\', "/")
-    };
+    // `inspect()` reports a canonicalised path: `\\?\C://...` on Windows (with
+    // 8.3 short names expanded) and `/private/var/...` on macOS where /var is a
+    // symlink. Canonicalise both sides so the assertion is about the location.
+    std::fs::create_dir_all(&scratch).expect("create scratch dir");
+    let reported = info["scratch"]["directory"].as_str().unwrap();
     assert_eq!(
-        plain(info["scratch"]["directory"].as_str().unwrap()),
-        plain(&scratch.display().to_string())
+        std::fs::canonicalize(reported).expect("canonicalise reported scratch"),
+        std::fs::canonicalize(&scratch).expect("canonicalise expected scratch"),
+        "reported scratch directory {reported} is not the configured one"
     );
     assert_eq!(info["scratch"]["min_free_bytes"], 64 * 1024 * 1024);
     assert!(

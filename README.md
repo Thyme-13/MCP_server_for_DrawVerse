@@ -45,7 +45,7 @@ International）。完整许可文本见 [`LICENSE`](LICENSE)，上游署名与�
 
 ## 环境要求
 
-- Rust ≥ 1.85（与内核 workspace 的 `rust-version` 一致）
+- Rust ≥ 1.88（内核自身声明 1.85，但其 ORA 写出依赖 `zip 9.0.5`，最低要求 1.88）
 - 同级目录存在 DrawVerse 检出：`../DrawVerse/core/crates/*`
   （`git clone https://github.com/MoHanFox/DrawVerse.git`）
 - 不需要 Qt、GPU、CMake
@@ -58,6 +58,26 @@ International）。完整许可文本见 [`LICENSE`](LICENSE)，上游署名与�
 │                                 # https://github.com/MoHanFox/DrawVerse
 └── MCP_server_for_DrawVerse/     # 本 crate
 ```
+
+## 安装（预编译二进制）
+
+Releases 页面提供每个平台的压缩包，解压即用：不需要 Rust 工具链、不需要检出内核、
+不需要 Qt。压缩包命名为 `mcp-server-for-drawverse_<version>_<os>_<arch>.zip`
+（`os` 为 `windows` / `linux` / `macos`，`arch` 为 `x64` / `arm64`），内含：
+
+```
+mcp-server-for-drawverse_0.1.0_windows_x64/
+├── mcp-server-for-drawverse.exe       # 服务端本体
+├── claude-desktop.example.json        # 挂载配置样例（需填绝对路径）
+├── LICENSE
+└── NOTICE
+```
+
+- macOS / Linux 解压后 `chmod +x mcp-server-for-drawverse`：zip 在打包时不保留 Unix 可执行位。
+- macOS 从浏览器下载的二进制带 quarantine 标记，首次运行前需
+  `xattr -d com.apple.quarantine mcp-server-for-drawverse`。
+- 预编译产物在构建时静态链接内核 crate，因此**内核版本由该 release 决定**。
+  需要跟随某个内核提交或自行修改内核时，按下一节从源码构建。
 
 ## 构建与运行
 
@@ -92,15 +112,26 @@ cargo run --                  # 启动 stdio MCP Server，等待 JSON-RPC
 `Cargo.lock` 已提交且需保留。内核将 `serde` 固定为 `=1.0.229`，该版本在 crates.io 已被
 标记 yanked；只有锁文件中记录该版本时依赖解析才能通过。删除锁文件会导致构建失败。
 
-### CI
+### CI 与发布
 
 `.github/workflows/ci.yml` 包含三组任务：`build + test + example`（Windows / Linux / macOS）、
-`fmt + clippy -D warnings`、MSRV 1.85。内核通过路径依赖引入（`../DrawVerse/core/crates/*`），
+`fmt + clippy -D warnings`、MSRV 1.88。内核通过路径依赖引入（`../DrawVerse/core/crates/*`），
 所以 CI 在 workspace 内建立同级布局：本仓库检出到 `app/`，内核检出到 `DrawVerse/`，cargo 在
 `app/` 下运行。内核默认取自上游 `MoHanFox/DrawVerse`，仓库变量 `DRAWVERSE_REPOSITORY`
 （形如 `owner/repo`）可改为 fork 或镜像；两者都不可用时，任务会在
 “Require the kernel checkout” 步骤以明确错误退出。平台验证情况：Windows 有本地实测记录，
 Linux / macOS 仅由 CI 覆盖。
+
+`.github/workflows/release.yml` 负责出预编译产物。推送 `v<version>` 形式的 tag 时，它先在
+Ubuntu 上跑一遍 `cargo test --locked`，再在三个平台构建 `--release`，打包成上一节的 zip
+上传到该 tag 的 Release；tag 必须与 `Cargo.toml` 的 `version` 一致，否则任务在早期失败。
+手动触发（`workflow_dispatch`）只产出 workflow artifact，不创建 Release。
+
+`DRAWVERSE_REPOSITORY` 是仓库变量，位置在：仓库页面 → **Settings** → **Secrets and variables**
+→ **Actions** → **Variables** 标签页 → **New repository variable**，Name 填
+`DRAWVERSE_REPOSITORY`，Value 填 `owner/repo`。它是可选的：不填时工作流回退到上游
+`MoHanFox/DrawVerse`。注意它属于 Variables 而非 Secrets——该值会在日志中可见，用于公开仓库
+名没有泄露风险。
 
 ## 挂载到 MCP 客户端
 
@@ -121,6 +152,20 @@ Linux / macOS 仅由 CI 覆盖。
     "drawverse": {
       "command": "<parent-dir>/.cache/mcp-server-for-drawverse-target/debug/mcp-server-for-drawverse.exe",
       "args": ["--export-root", "<parent-dir>/out"]
+    }
+  }
+}
+```
+
+使用预编译产物时，把 `command` 直接指向解压出的可执行文件，`--export-root` 换成任意
+存在或可创建的目录（发布包内的 `claude-desktop.example.json` 即此形态）：
+
+```json
+{
+  "mcpServers": {
+    "drawverse": {
+      "command": "<extract-dir>/mcp-server-for-drawverse_0.1.0_windows_x64/mcp-server-for-drawverse.exe",
+      "args": ["--export-root", "<extract-dir>/out"]
     }
   }
 }
@@ -267,7 +312,7 @@ MCP_server_for_DrawVerse/
 ├── LICENSE / NOTICE
 ├── README.md / CHANGELOG.md / CONTRIBUTING.md / SECURITY.md
 ├── rustfmt.toml / .editorconfig / .gitattributes / .gitignore
-├── .github/                      # CI 工作流、issue 与 PR 模板
+├── .github/                      # ci.yml / release.yml、issue 与 PR 模板
 ├── src/
 │   ├── main.rs                   # CLI 与 --self-check
 │   ├── mcp.rs                    # stdio JSON-RPC / MCP 协议
@@ -293,11 +338,15 @@ MCP_server_for_DrawVerse/
 $ cargo build
     Finished `dev` profile [unoptimized + debuginfo] target(s)
 
-$ cargo test
-    test result: ok. 10 passed; 0 failed
+$ cargo test --locked
+    test result: ok. 17 passed; 0 failed     # 契约测试 tests/tools.rs
+    test result: ok. 4 passed; 0 failed      # 单元测试 src/
 
 $ cargo run --example pipeline
     png: ../out/pipeline.png, 24046 bytes, 512x512, non_white_pixels: 30359
+
+$ cargo run -- --version
+    mcp-server-for-drawverse 0.1.0 (kernel ABI 1.86)
 
 $ 运行期已加载模块
     loaded_modules=10, qt_modules=（空）
