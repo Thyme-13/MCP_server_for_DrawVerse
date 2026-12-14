@@ -26,10 +26,11 @@ paint-io = { path = "../DrawVerse/core/crates/paint-io" }
 paint-ffi = { path = "../DrawVerse/core/crates/paint-ffi", default-features = false }
 serde = { version = "=1.0.229", features = ["derive"] }
 serde_json = "=1.0.154"
+# PNG encoding for the `image` block of a preview result. Same version and
+# feature set paint-io already pulls in, so no extra codec is compiled.
+image = { version = "=0.25.8", default-features = false, features = ["png"] }
 
 [dev-dependencies]
-# Verification only: decode the exported PNG and assert it has real pixels.
-image = { version = "=0.25.8", default-features = false, features = ["png"] }
 tempfile = "=3.27.0"
 
 [lints.rust]

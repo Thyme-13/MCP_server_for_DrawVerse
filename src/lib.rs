@@ -8,9 +8,11 @@
 //!   executor is pinned to `paint_ops::Cpu`.
 //! * Every mutation goes through the documented `paint_core::Document` API.
 
+pub mod base64;
 pub mod blend;
 pub mod bridge;
 pub mod brushes;
+pub mod call;
 pub mod color;
 pub mod documents;
 pub mod error;
@@ -19,6 +21,7 @@ pub mod mcp;
 pub mod tools;
 
 pub use bridge::Bridge;
+pub use call::{NoProgress, ProgressSink};
 pub use error::{ToolError, ToolResult};
 pub use tools::Limits;
 

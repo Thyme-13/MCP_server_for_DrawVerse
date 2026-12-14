@@ -7,6 +7,7 @@
 use crate::color::Color;
 use crate::error::{ToolError, ToolResult};
 use paint_core::{Document, DocumentOptions, LayerId};
+use paint_storage::ScratchSpace;
 use paint_task::CancellationToken;
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -57,11 +58,14 @@ impl DocEntry {
     }
 }
 
-#[derive(Default)]
 pub struct Documents {
     entries: BTreeMap<String, DocEntry>,
     next_id: u32,
     max_documents: usize,
+    /// One scratch namespace per process: paged tiles and spilled history land
+    /// here instead of in an unbounded anonymous allocation. Dropped with the
+    /// registry, which removes the run directory.
+    storage: Arc<ScratchSpace>,
 }
 
 /// What `close_document` reports before the kernel object is dropped.
@@ -85,16 +89,21 @@ pub struct OpenedDocument {
 }
 
 impl Documents {
-    pub fn new() -> Self {
-        Self::with_limit(DEFAULT_MAX_DOCUMENTS)
+    pub fn new(storage: Arc<ScratchSpace>) -> Self {
+        Self::with_limit(DEFAULT_MAX_DOCUMENTS, storage)
     }
 
-    pub fn with_limit(max_documents: usize) -> Self {
+    pub fn with_limit(max_documents: usize, storage: Arc<ScratchSpace>) -> Self {
         Self {
             entries: BTreeMap::new(),
             next_id: 1,
             max_documents: max_documents.max(1),
+            storage,
         }
+    }
+
+    pub fn storage(&self) -> &Arc<ScratchSpace> {
+        &self.storage
     }
 
     pub fn max_documents(&self) -> usize {
@@ -155,7 +164,12 @@ impl Documents {
         resolution_y: u32,
     ) -> ToolResult<String> {
         self.ensure_capacity()?;
-        let mut doc = Document::with_options(width, height, DocumentOptions::default())?;
+        let mut doc = Document::with_storage(
+            width,
+            height,
+            DocumentOptions::default(),
+            Arc::clone(&self.storage),
+        )?;
         // Headless and deterministic: pin the CPU executor instead of letting a
         // GPU backend be selected. No graphics runtime is ever initialised.
         doc.set_compute_executor(Arc::new(paint_ops::Cpu))?;
@@ -223,10 +237,14 @@ impl Documents {
 
     /// Import an existing PNG/JPEG/WebP/ORA into the registry. The kernel owns
     /// decoding; this only adds the capacity check and the bookkeeping.
-    pub fn open(&mut self, path: &Path) -> ToolResult<OpenedDocument> {
+    pub fn open(&mut self, path: &Path, token: &CancellationToken) -> ToolResult<OpenedDocument> {
         self.ensure_capacity()?;
-        let token = CancellationToken::default();
-        let (mut doc, format) = paint_io::load_with_format(path, &token)?;
+        let (mut doc, format) = paint_io::load_with_storage(
+            path,
+            token,
+            DocumentOptions::default(),
+            Arc::clone(&self.storage),
+        )?;
         // Keep the imported document on the CPU path, same as newly created ones.
         doc.set_compute_executor(Arc::new(paint_ops::Cpu))?;
 

@@ -15,6 +15,12 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - `--max-documents` (default 8) and a hard registry cap: `create_document` /
   `open_document` now fail with `RESOURCE_LIMIT` + a `close_document` hint instead
   of growing until the process dies.
+- `undo` / `redo` — move through committed history (`steps` 1..=1000), newest
+  first and back. Each call returns the applied count, `exhausted`, `can_undo` /
+  `can_redo`, remaining depth, and the touched actions as
+  `{kind, action}` where `kind` is the `PAINT_HISTORY_*` id from the generated
+  header `ui/include/paint_api.h`. Running out of history reports `applied: 0`
+  instead of failing.
 - `document_info` reports the document count against the cap.
 - GitHub repository hygiene: `LICENSE` (CC BY-NC-SA 4.0), `NOTICE`, `SECURITY.md`,
   `CONTRIBUTING.md`, issue/PR templates, `.gitattributes`, `.editorconfig`,

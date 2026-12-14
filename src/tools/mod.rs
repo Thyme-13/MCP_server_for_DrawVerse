@@ -8,17 +8,21 @@ pub mod brush;
 pub mod create;
 pub mod export;
 pub mod fill;
+pub mod history;
 pub mod info;
 pub mod layer;
 pub mod lifecycle;
+pub mod preview;
 pub mod selection;
 pub mod stroke;
 pub mod transform;
 
 use crate::brushes::BrushLibrary;
+use crate::call::ProgressSink;
 use crate::documents::{DocEntry, Documents};
 use crate::error::{ToolError, ToolResult};
 use crate::json::Args;
+use paint_task::CancellationToken;
 use serde_json::{json, Value};
 use std::path::PathBuf;
 
@@ -30,6 +34,12 @@ pub struct Limits {
     pub max_points: usize,
     /// Simultaneously open documents; each one owns tiles, history and scratch.
     pub max_documents: usize,
+    /// Scratch namespace for paged tiles and history. Defaults to the system
+    /// temporary directory, i.e. outside this crate either way.
+    pub scratch_dir: Option<PathBuf>,
+    /// Free space the scratch space insists on before handing out a page file.
+    pub scratch_min_free_bytes: u64,
+    /// Default scratch budget, matching `paint_storage::Config::default()`.
 }
 
 impl Default for Limits {
@@ -38,6 +48,8 @@ impl Default for Limits {
             export_root: None,
             max_points: 100_000,
             max_documents: crate::documents::DEFAULT_MAX_DOCUMENTS,
+            scratch_dir: None,
+            scratch_min_free_bytes: crate::bridge::DEFAULT_SCRATCH_MIN_FREE_BYTES,
         }
     }
 }
@@ -55,6 +67,11 @@ pub struct Ctx<'a> {
     pub docs: &'a mut Documents,
     pub brushes: &'a mut BrushLibrary,
     pub limits: &'a Limits,
+    /// Set when the client cancelled this call; long tools poll it at safe
+    /// points and roll back rather than committing a partial result.
+    pub cancel: &'a CancellationToken,
+    /// Progress for long tools; a no-op sink when the client sent no token.
+    pub progress: &'a dyn ProgressSink,
 }
 
 impl Ctx<'_> {
@@ -64,6 +81,14 @@ impl Ctx<'_> {
 
     pub fn doc_mut(&mut self, id: &str) -> ToolResult<&mut DocEntry> {
         self.docs.get_mut(id)
+    }
+
+    /// Stop before the next irreversible step when the client cancelled.
+    pub fn checkpoint(&self, message: impl Into<String>) -> ToolResult<()> {
+        if self.cancel.is_cancelled() {
+            return Err(ToolError::cancelled(message));
+        }
+        Ok(())
     }
 }
 
@@ -78,6 +103,8 @@ pub fn tools() -> Vec<Tool> {
         brush::tool(),
         stroke::tool(),
         fill::tool(),
+        history::undo_tool(),
+        history::redo_tool(),
         selection::rectangle_tool(),
         selection::ellipse_tool(),
         selection::lasso_tool(),
@@ -85,6 +112,7 @@ pub fn tools() -> Vec<Tool> {
         selection::clear_tool(),
         transform::transform_tool(),
         transform::liquify_tool(),
+        preview::tool(),
         export::tool(),
     ]
 }

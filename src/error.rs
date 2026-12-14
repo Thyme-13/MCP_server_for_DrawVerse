@@ -56,6 +56,13 @@ impl ToolError {
         }
     }
 
+    /// The client sent `notifications/cancelled` and the tool stopped at a safe
+    /// point. Not retryable as-is: the caller decides whether to resume.
+    pub fn cancelled(message: impl Into<String>) -> Self {
+        Self::new(CANCELLED, message)
+            .with_hint("the request was cancelled; uncommitted kernel work was rolled back")
+    }
+
     pub fn internal(message: impl Into<String>) -> Self {
         Self::new(INTERNAL, message)
     }
