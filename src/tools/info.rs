@@ -9,6 +9,18 @@ use crate::json::Args;
 use crate::tools::{document_id_schema, Ctx, Tool};
 use serde_json::{json, Value};
 
+/// Scratch namespace the kernel pages tiles and history into, plus the budget
+/// it enforces. Reported so an operator can see `paint-storage` at work.
+fn entry_scratch(ctx: &Ctx<'_>) -> Result<Value, String> {
+    let report = ctx.docs.storage().inspect().map_err(|e| e.to_string())?;
+    Ok(json!({
+        "directory": report.directory.display().to_string(),
+        "available_bytes": report.available_bytes,
+        "min_free_bytes": ctx.limits.scratch_min_free_bytes,
+        "swept_runs": report.removed_runs,
+    }))
+}
+
 pub fn tool() -> Tool {
     Tool {
         name: "document_info",
@@ -32,6 +44,10 @@ fn schema() -> Value {
 fn run(ctx: &mut Ctx<'_>, args: Args) -> ToolResult<Value> {
     args.deny_unknown(&["document_id"])?;
     let entry = ctx.doc(args.str("document_id")?)?;
+    let scratch = match entry_scratch(ctx) {
+        Ok(report) => report,
+        Err(error) => json!({ "error": error }),
+    };
     let (width, height) = entry.doc.dimensions();
     let (undo, redo) = entry.doc.history_depth();
 
@@ -72,6 +88,7 @@ fn run(ctx: &mut Ctx<'_>, args: Args) -> ToolResult<Value> {
         "tile_count": entry.doc.tile_count(),
         "revision": entry.doc.revision(),
         "compute_backend": entry.doc.compute_backend_name(),
+        "scratch": scratch,
         "kernel_abi": format!("{}.{}", paint_ffi::PAINT_ABI_MAJOR, paint_ffi::PAINT_ABI_MINOR),
         "open_documents": ctx.docs.len(),
         "max_documents": ctx.docs.max_documents(),

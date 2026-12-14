@@ -23,6 +23,8 @@ pub mod tools;
 pub use bridge::Bridge;
 pub use call::{NoProgress, ProgressSink};
 pub use error::{ToolError, ToolResult};
+/// Re-exported so an embedder can drive cancellation without naming the kernel.
+pub use paint_task::CancellationToken;
 pub use tools::Limits;
 
 /// Kernel versions this build linked against, surfaced by `document_info`.

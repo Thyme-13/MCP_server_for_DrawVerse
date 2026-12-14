@@ -19,6 +19,9 @@ OPTIONS:
     --export-root <DIR>   Sandbox every exported file under DIR (created if missing)
     --max-points <N>      Maximum points accepted per stroke call (default 100000)
     --max-documents <N>   Maximum simultaneously open documents (default 8)
+    --scratch-dir <DIR>   Scratch namespace for paged tiles/history (default: system temp)
+    --scratch-min-free-mb <N>
+                          Refuse new scratch pages below N MiB free (default 512)
     --verbose             Log protocol/diagnostic messages to stderr
     --self-check          Run create_document -> load_brush -> stroke -> export, print JSON, exit
     --version             Print version and kernel ABI
@@ -64,6 +67,27 @@ fn main() -> ExitCode {
                     return ExitCode::FAILURE;
                 }
             },
+            "--scratch-dir" => match args.next() {
+                Some(value) => {
+                    let path = PathBuf::from(value);
+                    if let Err(error) = std::fs::create_dir_all(&path) {
+                        eprintln!("cannot create --scratch-dir {}: {error}", path.display());
+                        return ExitCode::FAILURE;
+                    }
+                    limits.scratch_dir = Some(path);
+                }
+                None => {
+                    eprintln!("--scratch-dir needs a directory");
+                    return ExitCode::FAILURE;
+                }
+            },
+            "--scratch-min-free-mb" => match args.next().and_then(|v| v.parse::<u64>().ok()) {
+                Some(value) if value > 0 => limits.scratch_min_free_bytes = value * 1024 * 1024,
+                _ => {
+                    eprintln!("--scratch-min-free-mb needs a positive integer");
+                    return ExitCode::FAILURE;
+                }
+            },
             "--verbose" => verbose = true,
             "--self-check" => return self_check(limits),
             "--version" => {
@@ -85,7 +109,7 @@ fn main() -> ExitCode {
         }
     }
 
-    let mut server = McpServer::new(Bridge::new(limits), verbose);
+    let server = McpServer::new(Bridge::new(limits), verbose);
     if let Err(error) = server.run() {
         eprintln!("stdio transport failed: {error}");
         return ExitCode::FAILURE;
@@ -176,6 +200,29 @@ fn self_check(limits: Limits) -> ExitCode {
         Ok(result) => report.push(json!({ "tool": "stroke", "ok": true, "result": result })),
         Err(error) => {
             report.push(json!({ "tool": "stroke", "ok": false, "error": error.to_json() }));
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&json!({ "ok": false, "steps": report }))
+                    .unwrap_or_default()
+            );
+            return ExitCode::FAILURE;
+        }
+    }
+
+    // A preview must work without touching the disk; its image payload is
+    // trimmed from the report so the JSON stays readable.
+    match bridge.call_tool(
+        "preview",
+        Some(&json!({ "document_id": document_id, "max_width": 128, "max_height": 128 })),
+    ) {
+        Ok(mut result) => {
+            if let Some(object) = result.as_object_mut() {
+                object.remove("image");
+            }
+            report.push(json!({ "tool": "preview", "ok": true, "result": result }));
+        }
+        Err(error) => {
+            report.push(json!({ "tool": "preview", "ok": false, "error": error.to_json() }));
             println!(
                 "{}",
                 serde_json::to_string_pretty(&json!({ "ok": false, "steps": report }))

@@ -15,6 +15,8 @@ use serde_json::{json, Value};
 
 /// Deterministic sample interval used for synthetic timestamps.
 const SAMPLE_INTERVAL_NS: u64 = 8_000_000;
+/// Report progress (and poll cancellation) every this many samples.
+const PROGRESS_EVERY: u64 = 64;
 
 pub fn tool() -> Tool {
     Tool {
@@ -159,6 +161,12 @@ fn run(ctx: &mut Ctx<'_>, args: Args) -> ToolResult<Value> {
     }
 
     let samples = build_points(points_value, erase)?;
+    let total = samples.len() as u64;
+    // Copy the per-call handles out before the document borrow: a cancellation
+    // must be observable inside the sample loop, not only between tool calls.
+    let cancel = ctx.cancel;
+    let progress = ctx.progress;
+    ctx.checkpoint("stroke was cancelled before the first sample")?;
     let entry = ctx.doc_mut(&document_id)?;
     entry.activate_layer(layer_id)?;
 
@@ -179,10 +187,23 @@ fn run(ctx: &mut Ctx<'_>, args: Args) -> ToolResult<Value> {
         entry.doc.begin_brush_stroke(definition, first)?;
     }
 
+    let mut drawn = 0u64;
     for sample in iter {
+        if cancel.is_cancelled() {
+            // The kernel restores every tile the stroke touched, so a cancelled
+            // stroke leaves the layer byte-identical.
+            let _ = entry.doc.cancel_stroke();
+            return Err(ToolError::cancelled(
+                "stroke was cancelled; the kernel rolled back the partial command",
+            ));
+        }
         if let Err(error) = entry.doc.stroke_to(sample) {
             let _ = entry.doc.cancel_stroke();
             return Err(error.into());
+        }
+        drawn += 1;
+        if drawn % PROGRESS_EVERY == 0 {
+            progress.report(drawn, Some(total), "stroke samples");
         }
     }
 
@@ -191,6 +212,7 @@ fn run(ctx: &mut Ctx<'_>, args: Args) -> ToolResult<Value> {
     } else {
         entry.doc.end_stroke()?
     };
+    progress.report(total, Some(total), "stroke committed");
 
     Ok(json!({
         "ok": true,

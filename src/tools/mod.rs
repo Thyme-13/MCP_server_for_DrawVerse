@@ -39,7 +39,6 @@ pub struct Limits {
     pub scratch_dir: Option<PathBuf>,
     /// Free space the scratch space insists on before handing out a page file.
     pub scratch_min_free_bytes: u64,
-    /// Default scratch budget, matching `paint_storage::Config::default()`.
 }
 
 impl Default for Limits {

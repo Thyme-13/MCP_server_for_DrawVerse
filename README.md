@@ -2,7 +2,7 @@
 
 DrawVerse 绘画内核的无界面 MCP Server（stdio transport）。它把内核 crate 作为库链接，
 对外暴露一组工具：创建/导入文档、图层与混合模式、笔刷加载、压感描边、选区与填充、
-仿射变换、液化、撤销/重做，以及 PNG / JPEG / WebP / ORA 导出。
+仿射变换、液化、撤销/重做、画布预览，以及 PNG / JPEG / WebP / ORA 导出。
 
 - 独立 crate，与 `DrawVerse/` 检出目录同级，不修改内核与 UI 源码。
 - 不依赖 Qt：不链接 Qt，不创建 QML 引擎，不初始化图形后端。`paint-ffi` 以
@@ -19,8 +19,9 @@ CC BY-NC-SA 4.0）。本仓库只提供桥接层，构建前需要该仓库的�
 
 实验版本。当前实现的范围与限制：
 
-1. 文档只存在于进程内存中，`paint_core::Document` 附带临时 scratch 目录。撤销/重做、
-   图层状态与变换会话均为内存状态，不写盘。
+1. 文档只存在于进程内存中。分页瓦片与溢出历史写入 `paint_storage::ScratchSpace` 的
+   运行目录（默认系统临时目录，`--scratch-dir` 可改，进程退出即清理）；该目录是暂存，
+   不是自动保存。撤销/重做、图层状态与变换会话同样只在内存。
 2. `close_document` 仅释放内存，不写盘。
 3. 进程终止（被杀、断电、内核 panic）会丢失所有未导出的内容，无恢复机制。
 4. `export` 是唯一的持久化操作：在目标目录内写临时文件，`fsync`，再原子 `rename`；
@@ -62,9 +63,9 @@ International）。完整许可文本见 [`LICENSE`](LICENSE)，上游署名与�
 
 ```bash
 cargo build
-cargo test                    # 10 个契约测试
+cargo test                    # 17 个契约测试 + 4 个单元测试
 cargo run --example pipeline  # 端到端：create → brush → stroke → export，并解码校验像素
-cargo run -- --self-check     # 不接客户端的一次性自检，输出 JSON
+cargo run -- --self-check     # 不接客户端的一次性自检（含 preview），输出 JSON
 cargo run --                  # 启动 stdio MCP Server，等待 JSON-RPC
 ```
 
@@ -80,6 +81,8 @@ cargo run --                  # 启动 stdio MCP Server，等待 JSON-RPC
 | `--export-root <DIR>` | 所有导出路径必须位于该目录内；`..` 逃逸会被拒绝；目录不存在时自动创建 |
 | `--max-points <N>` | 单次 `stroke` 的最大点数，默认 100000 |
 | `--max-documents <N>` | 同时打开的文档上限，默认 8；超限返回 `RESOURCE_LIMIT` 并提示 `close_document` |
+| `--scratch-dir <DIR>` | 内核暂存命名空间（分页瓦片与溢出历史），默认系统临时目录；不在 crate 目录内 |
+| `--scratch-min-free-mb <N>` | 暂存页要求的最低可用空间，默认 512 MiB |
 | `--verbose` | 将协议与诊断信息写入 stderr（stdout 仅承载协议帧） |
 | `--self-check` | 执行 create→brush→stroke→export 并打印 JSON 后退出 |
 | `--version` / `-h` | 版本与内核 ABI / 帮助 |
@@ -122,7 +125,7 @@ cargo run --                  # 启动 stdio MCP Server，等待 JSON-RPC
 
 - `command` 必须是可执行文件的绝对路径，且不要经 shell 包装：stdout 承载协议帧。
 - 路径分隔符用 `/` 即可，Windows 同样接受。
-- 修改配置后重启 Claude Desktop。连接成功后工具列表应包含 19 个工具。
+- 修改配置后重启 Claude Desktop。连接成功后工具列表应包含 20 个工具。
 - 排障时添加 `--verbose`，诊断输出走 stderr，不影响协议。
 
 ### 其他 stdio MCP 客户端
@@ -170,6 +173,7 @@ cargo run --                  # 启动 stdio MCP Server，等待 JSON-RPC
 | `selection_clear` | — | 清除选区。 |
 | `transform` | `matrix{a,b,c,d,e,f}`, `layer_id?`, `interpolation?` | 2×3 仿射：`x' = a·x + b·y + c`，`y' = d·x + e·y + f`，作用于图层当前四边形。 |
 | `liquify` | `tool`(push/bloat/twirl/reconstruct), `center`, `displacement?`, `radius?`, `strength?`, `density?`, `speed?` | 单个液化 dab。 |
+| `preview` | `document_id`, `max_width?`, `max_height?`(8..2048) | 渲染缩放后的画布快照，作为 MCP `image` 内容块返回 PNG；只读、不放大，仅用于查看，不是导出。 |
 | `undo` | `document_id`, `steps?`(1..1000) | 按历史倒序回退已提交操作；历史耗尽时提前停止并返回 `exhausted: true`，不报错。 |
 | `redo` | `document_id`, `steps?`(1..1000) | 按顺序重放被撤销的操作；撤销后产生新编辑会丢弃 redo 栈。 |
 | `export` | `format`(png/jpeg/webp/ora), `path`, `quality?`, `background?`, `max_attempts?` | 唯一持久化操作：原子写、容器签名校验、瞬时错误重试。 |
@@ -200,11 +204,37 @@ cargo run --                  # 启动 stdio MCP Server，等待 JSON-RPC
 {"name":"close_document","arguments":{"document_id":"doc-1"}}
 ```
 
+在 `export` 之前可用 `preview` 查看当前画面：返回的 `content` 含一个 `text` 摘要与一个
+`image` 块（`mimeType: image/png`），摘要里给出代理尺寸、`lod` 与不透明像素数。
+
 `undo` / `redo` 可在任意步骤之后调用，返回值中的 `actions[].kind` 是生成头
 `ui/include/paint_api.h` 的 `PAINT_HISTORY_*` 编号（例如 1 = 画笔、10 = 图层混合模式、
 17 = 蒙版），`actions[].action` 是同一编号的可读名。
 
 在已有文件上继续工作时，把第 1 步替换为 `open_document`，其余步骤相同。
+
+### 长任务的取消与进度
+
+工具在独立执行线程上运行，协议线程同时可以应答 `ping`、`tools/list` 和取消通知。
+两点需要客户端配合：
+
+- **取消**：发送 `notifications/cancelled`，`params.requestId` 与 `tools/call` 的 `id` 相同。
+  工具在安全点返回 `{"code":"CANCELLED"}`（作为该请求的 `isError: true` 结果），
+  `stroke` 会把已绘制的部分回滚，`export` 在提交点前取消则不会产生文件。
+- **进度**：请求的 `params._meta.progressToken` 会原样出现在
+  `notifications/progress` 的 `params.progressToken` 中；同一请求的进度通知节流 100 ms。
+
+```jsonc
+// 请求
+{"jsonrpc":"2.0","id":5,"method":"tools/call",
+ "params":{"name":"stroke","arguments":{"document_id":"doc-1","brush_id":"brush-1","points":[…]},
+           "_meta":{"progressToken":"stroke-1"}}}
+// 通知（服务端 → 客户端）
+{"jsonrpc":"2.0","method":"notifications/progress",
+ "params":{"progressToken":"stroke-1","progress":192,"total":600,"message":"stroke samples"}}
+// 取消（客户端 → 服务端）
+{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":5}}
+```
 
 ## 已知边界
 
@@ -215,7 +245,10 @@ cargo run --                  # 启动 stdio MCP Server，等待 JSON-RPC
 | 纯色背景 | `bucket_fill` 非连续扫描上限 16,777,216 像素 | 超过 4096×4096 返回 `RESOURCE_LIMIT` |
 | `PassThrough`(27) | 仅适用于组节点；本 crate 未提供建组工具 | `add_layer` / `set_blend` 返回 `UNSUPPORTED` |
 | ABR | 单文件可含多个预设，且可能为 partial | 仅绑定第 1 个；`warnings` 报告预设数量与 partial 状态 |
-| 并发 | 单进程串行处理请求 | 大图导出期间后续请求排队 |
+| 并发 | 工具在独立执行线程上串行运行；协议线程保持响应 | 工具执行期间 `ping` / `tools/list` 仍即时应答，后续 `tools/call` 排队 |
+| 取消 | 协作式，只在工具的安全点生效 | `notifications/cancelled` 后：`stroke` 回滚未提交笔划；`export` 在提交点前取消则不落盘；`bucket_fill`、`liquify`、`transform`、选区等单次内核调用不可中断 |
+| 进度 | 需请求带 `_meta.progressToken` | 发出 `notifications/progress`，同一请求节流 100 ms；`stroke` 每 64 个采样点、`undo`/`redo` 每步、`export` 三个阶段、`preview` 开始与完成 |
+| `preview` | 点采样显示代理，上限 4096 像素/4,194,304 像素（本工具 8..2048） | 仅供查看；保真与全分辨率以 `export` 为准 |
 | 文档数量 | 上限 `--max-documents`（默认 8） | 超限返回 `RESOURCE_LIMIT` 并提示 `close_document` |
 | 历史 | 每文档内存态；单次 `undo`/`redo` 最多 1000 步 | 关闭文档即丢弃；`undo` 只恢复像素与选区，不恢复笔刷/液化工具状态 |
 | 历史裁剪 | 内核按命令数上限裁剪最旧记录（Qt 默认 100） | 裁剪后边界记为 `truncated`，更早的操作无法回退 |

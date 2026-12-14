@@ -3,7 +3,7 @@
 //! These run against the real kernel, so they also keep the feasibility claims
 //! honest: if a kernel API changes shape, this file stops compiling.
 
-use mcp_server_for_drawverse::{Bridge, Limits};
+use mcp_server_for_drawverse::{Bridge, CancellationToken, Limits, ProgressSink};
 use serde_json::{json, Value};
 
 fn bridge() -> Bridge {
@@ -42,6 +42,9 @@ fn every_tool_is_registered_with_a_schema() {
         "selection_wand",
         "transform",
         "liquify",
+        "preview",
+        "undo",
+        "redo",
         "export",
     ] {
         assert!(names.contains(&expected), "missing tool {expected}");
@@ -673,4 +676,194 @@ fn undo_and_redo_validate_arguments() {
     let fresh = ok(&mut bridge, "undo", json!({ "document_id": id }));
     assert_eq!(fresh["applied"], 0);
     assert_eq!(fresh["exhausted"], true);
+}
+
+/// Cancels the call as soon as the tool reports `at` units of progress, which
+/// makes "cancel mid-way" deterministic instead of a sleep race.
+struct CancelAfter {
+    token: CancellationToken,
+    at: u64,
+    seen: std::sync::Mutex<Vec<(u64, Option<u64>)>>,
+}
+
+impl ProgressSink for CancelAfter {
+    fn report(&self, done: u64, total: Option<u64>, _message: &str) {
+        self.seen.lock().unwrap().push((done, total));
+        if done >= self.at {
+            self.token.cancel();
+        }
+    }
+}
+
+#[test]
+fn cancelled_stroke_rolls_back_without_touching_pixels() {
+    let mut bridge = bridge();
+    let dir = tempfile::tempdir().expect("temp dir");
+    let doc = ok(
+        &mut bridge,
+        "create_document",
+        json!({ "width": 256, "height": 256 }),
+    );
+    let id = doc["document_id"].as_str().unwrap().to_owned();
+    let baseline = export_to(&mut bridge, &id, &dir.path().join("baseline.png"));
+    let brush = ok(
+        &mut bridge,
+        "load_brush",
+        json!({ "preset": "round-pressure" }),
+    );
+    let brush_id = brush["brush_id"].as_str().unwrap().to_owned();
+
+    let points: Vec<Value> = (0..400)
+        .map(|i| {
+            let t = f64::from(i) / 399.0;
+            json!({ "x": 8.0 + 240.0 * t, "y": 128.0 + 90.0 * (t * 9.0).sin(), "pressure": 0.5 })
+        })
+        .collect();
+
+    let token = CancellationToken::default();
+    let sink = CancelAfter {
+        token: token.clone(),
+        at: 128,
+        seen: std::sync::Mutex::new(Vec::new()),
+    };
+    let error = bridge
+        .call_tool_with(
+            "stroke",
+            Some(&json!({ "document_id": id, "brush_id": brush_id, "points": points })),
+            &token,
+            &sink,
+        )
+        .expect_err("a cancelled stroke must not report success");
+    assert_eq!(error.code, "CANCELLED");
+
+    let seen = sink.seen.lock().unwrap().clone();
+    assert!(!seen.is_empty(), "the tool must report progress");
+    assert!(
+        seen.iter()
+            .all(|(done, total)| *total == Some(400) && *done <= 400),
+        "progress stays inside the declared total: {seen:?}"
+    );
+    assert!(
+        seen.windows(2).all(|pair| pair[0].0 <= pair[1].0),
+        "progress never goes backwards: {seen:?}"
+    );
+
+    // Rollback: same pixels, no history entry, revision unchanged.
+    let after = export_to(&mut bridge, &id, &dir.path().join("after-cancel.png"));
+    assert_eq!(
+        after, baseline,
+        "a cancelled stroke must restore every tile"
+    );
+    let info = ok(&mut bridge, "document_info", json!({ "document_id": id }));
+    assert_eq!(info["history"]["undo"], 0);
+}
+
+#[test]
+fn preview_returns_a_png_image_block_without_touching_the_document() {
+    let mut bridge = bridge();
+    let doc = ok(
+        &mut bridge,
+        "create_document",
+        json!({ "width": 200, "height": 100 }),
+    );
+    let id = doc["document_id"].as_str().unwrap().to_owned();
+    let brush = ok(&mut bridge, "load_brush", json!({ "preset": "round-wide" }));
+    let brush_id = brush["brush_id"].as_str().unwrap().to_owned();
+    ok(
+        &mut bridge,
+        "stroke",
+        json!({
+            "document_id": id, "brush_id": brush_id,
+            "points": [{ "x": 10.0, "y": 50.0 }, { "x": 190.0, "y": 50.0 }]
+        }),
+    );
+    let before = ok(&mut bridge, "document_info", json!({ "document_id": id }))["revision"].clone();
+
+    let preview = ok(
+        &mut bridge,
+        "preview",
+        json!({ "document_id": id, "max_width": 64, "max_height": 64 }),
+    );
+    assert_eq!(preview["ok"], true);
+    assert_eq!(preview["width"], 64);
+    assert_eq!(preview["height"], 32, "aspect ratio is preserved");
+    assert_eq!(preview["source_width"], 200);
+    assert_eq!(preview["mime_type"], "image/png");
+    assert!(preview["bytes"].as_u64().unwrap() > 0);
+    // A PNG always starts with the same 8-byte signature; base64 of it is fixed.
+    let data = preview["image"]["data"].as_str().unwrap();
+    assert!(
+        data.starts_with("iVBORw0KGgo"),
+        "image block must carry PNG data, got {:?}",
+        &data[..data.len().min(12)]
+    );
+    assert!(preview["non_transparent_pixels"].as_u64().unwrap() > 0);
+
+    let after = ok(&mut bridge, "document_info", json!({ "document_id": id }))["revision"].clone();
+    assert_eq!(
+        after, before,
+        "preview reads a snapshot and must not mutate"
+    );
+}
+
+#[test]
+fn preview_never_upscales_and_rejects_bad_bounds() {
+    let mut bridge = bridge();
+    let doc = ok(
+        &mut bridge,
+        "create_document",
+        json!({ "width": 32, "height": 16 }),
+    );
+    let id = doc["document_id"].as_str().unwrap();
+
+    let small = ok(
+        &mut bridge,
+        "preview",
+        json!({ "document_id": id, "max_width": 512, "max_height": 512 }),
+    );
+    assert_eq!(small["width"], 32, "document is smaller than the bound");
+    assert_eq!(small["scale"], 1.0);
+
+    let error = err(
+        &mut bridge,
+        "preview",
+        json!({ "document_id": id, "max_width": 4 }),
+    );
+    assert_eq!(error["code"], "INVALID_ARGUMENT");
+    assert_eq!(error["field"], "max_width");
+}
+
+#[test]
+fn scratch_space_is_configured_and_reported() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let scratch = dir.path().join("scratch");
+    let mut bridge = Bridge::new(Limits {
+        scratch_dir: Some(scratch.clone()),
+        scratch_min_free_bytes: 64 * 1024 * 1024,
+        ..Limits::default()
+    });
+    let doc = ok(
+        &mut bridge,
+        "create_document",
+        json!({ "width": 64, "height": 64 }),
+    );
+    let id = doc["document_id"].as_str().unwrap();
+    let info = ok(&mut bridge, "document_info", json!({ "document_id": id }));
+    // `inspect()` reports an extended-length path (`\\?\C://...`); compare the
+    // plain form so the assertion is about the location, not the prefix.
+    let plain = |path: &str| {
+        path.strip_prefix(r"\\?\")
+            .unwrap_or(path)
+            .replace('\\', "/")
+    };
+    assert_eq!(
+        plain(info["scratch"]["directory"].as_str().unwrap()),
+        plain(&scratch.display().to_string())
+    );
+    assert_eq!(info["scratch"]["min_free_bytes"], 64 * 1024 * 1024);
+    assert!(
+        info["scratch"]["available_bytes"].as_u64().unwrap_or(0) > 0,
+        "the scratch space must report real free space: {}",
+        info["scratch"]
+    );
 }

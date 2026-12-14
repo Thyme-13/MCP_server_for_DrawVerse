@@ -22,6 +22,18 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   header `ui/include/paint_api.h`. Running out of history reports `applied: 0`
   instead of failing.
 - `document_info` reports the document count against the cap.
+- `preview` — render a scaled-down PNG of the whole document through
+  `paint_render::render_sampled_preview` and return it as an MCP `image` content
+  block, so a client can look at the canvas without exporting. Reads a
+  `DocumentSnapshot`; never mutates the document and never upscales.
+- Long tools honour `notifications/cancelled` and emit
+  `notifications/progress` when the request carries `_meta.progressToken`:
+  `stroke` reports every 64 samples and rolls back a cancelled stroke,
+  `undo`/`redo` report per step, `export` reports its three phases and stops
+  before the commit point, `preview` reports start and completion.
+- `paint-storage` is wired in: one budgeted `ScratchSpace` per process
+  (`--scratch-dir`, `--scratch-min-free-mb`, default system temp / 512 MiB) backs
+  every document, and `document_info` reports its directory and free space.
 - GitHub repository hygiene: `LICENSE` (CC BY-NC-SA 4.0), `NOTICE`, `SECURITY.md`,
   `CONTRIBUTING.md`, issue/PR templates, `.gitattributes`, `.editorconfig`,
   `rustfmt.toml`, and a CI workflow (build + test + demo on Windows/Linux/macOS,
@@ -29,6 +41,14 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Changed
 
+- **Tools now run on a worker thread.** A reader thread parses stdin, the worker
+  owns the bridge and executes one tool at a time, and the main thread
+  multiplexes both, so `ping`, `tools/list` and `notifications/cancelled` keep
+  working while a long tool runs. Previously an in-flight export or a 100k-point
+  stroke blocked the entire protocol loop.
+- `Bridge` gained `call_tool_with(name, arguments, cancel, progress)`;
+  `call_tool` keeps its old signature for tests and the example.
+- `image` moved from a dev-dependency to a dependency (PNG encoding for preview).
 - `Cargo.toml` now points its kernel path dependencies at the sibling
   `../DrawVerse/core/crates/*` layout.
 - Build and runtime output moved out of the crate: `.cargo/config.toml` redirects

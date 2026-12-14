@@ -92,8 +92,7 @@ impl BrushLibrary {
     }
 
     /// VBR (DrawVerse brush package) or ABR (Photoshop brush) file.
-    pub fn load_file(&mut self, path: &Path) -> ToolResult<String> {
-        let token = CancellationToken::default();
+    pub fn load_file(&mut self, path: &Path, token: &CancellationToken) -> ToolResult<String> {
         let extension = path
             .extension()
             .and_then(|e| e.to_str())
@@ -101,16 +100,16 @@ impl BrushLibrary {
             .unwrap_or_default();
 
         if extension == "abr" {
-            return self.load_abr(path, &token);
+            return self.load_abr(path, token);
         }
         if extension == "vbr" {
-            return self.load_vbr(path, &token);
+            return self.load_vbr(path, token);
         }
 
         // Unknown extension: try VBR, then ABR, and report both outcomes.
-        match self.load_vbr(path, &token) {
+        match self.load_vbr(path, token) {
             Ok(id) => Ok(id),
-            Err(vbr_error) => match self.load_abr(path, &token) {
+            Err(vbr_error) => match self.load_abr(path, token) {
                 Ok(id) => Ok(id),
                 Err(abr_error) => Err(ToolError::new(
                     crate::error::UNSUPPORTED,

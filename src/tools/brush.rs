@@ -61,7 +61,8 @@ fn run(ctx: &mut Ctx<'_>, args: Args) -> ToolResult<Value> {
             )
             .with_hint("the server resolves relative paths against its own working directory"));
         }
-        ctx.brushes.load_file(&resolved)?
+        ctx.checkpoint("brush loading was cancelled")?;
+        ctx.brushes.load_file(&resolved, ctx.cancel)?
     } else {
         ctx.brushes.load_preset(preset.expect("checked"))?
     };

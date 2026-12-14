@@ -36,13 +36,13 @@ pub struct Bridge {
 
 impl Bridge {
     pub fn new(limits: Limits) -> Self {
-        let scratch = Arc::new(ScratchSpace::new(Config {
+        let scratch = ScratchSpace::new(Config {
             directory: limits
                 .scratch_dir
                 .clone()
                 .unwrap_or_else(std::env::temp_dir),
             min_free_bytes: limits.scratch_min_free_bytes,
-        }));
+        });
         let docs = Documents::with_limit(limits.max_documents, Arc::clone(&scratch));
         Self {
             docs,
@@ -68,12 +68,12 @@ impl Bridge {
     pub fn scratch_report(&self) -> Value {
         match self.scratch.inspect() {
             Ok(report) => json!({
-                "directory": report.directory.display().to_string(),
-                "available_bytes": report.available_bytes,
-                "min_free_bytes": self.limits.scratch_min_free_bytes,
-                "run_active": true,
-                "swept_runs": report.removed_runs,
-    }),
+                        "directory": report.directory.display().to_string(),
+                        "available_bytes": report.available_bytes,
+                        "min_free_bytes": self.limits.scratch_min_free_bytes,
+                        "run_active": true,
+                        "swept_runs": report.removed_runs,
+            }),
             Err(error) => json!({
                 "directory": self
                     .limits

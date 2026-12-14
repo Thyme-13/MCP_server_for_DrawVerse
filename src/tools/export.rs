@@ -94,6 +94,7 @@ fn run(ctx: &mut Ctx<'_>, args: Args) -> ToolResult<Value> {
 
     let target = resolve_path(raw_path, ctx.limits.export_root.as_deref())?;
 
+    ctx.progress.report(0, Some(3), "preparing export");
     let entry = ctx.doc(&document_id)?;
     let snapshot = entry.doc.snapshot();
     let active = entry.doc.active_layer();
@@ -113,8 +114,19 @@ fn run(ctx: &mut Ctx<'_>, args: Args) -> ToolResult<Value> {
         background: background.linear_rgb(),
     };
     let existed = target.exists();
-    let written = write_with_retry(&target, &snapshot, active, options, attempts)?;
+    ctx.checkpoint("export was cancelled before encoding")?;
+    ctx.progress.report(1, Some(3), "encoding and writing");
+    let written = write_with_retry(
+        &target,
+        &snapshot,
+        active,
+        options,
+        attempts,
+        ctx.cancel,
+        ctx.progress,
+    )?;
     let verified = verify_signature(&target, format)?;
+    ctx.progress.report(3, Some(3), "verified on disk");
 
     Ok(json!({
         "ok": true,
@@ -143,13 +155,20 @@ fn write_with_retry(
     active: u64,
     options: ExportOptions,
     max_attempts: u32,
+    cancel: &CancellationToken,
+    progress: &dyn crate::call::ProgressSink,
 ) -> ToolResult<Written> {
     let mut last_error: Option<ToolError> = None;
     for attempt in 1..=max_attempts {
-        // A fresh token per attempt: cancellation here only means "stop waiting
-        // on this attempt", never "abort the export".
-        let token = CancellationToken::default();
-        match paint_io::save(path, snapshot, active, options, &token) {
+        // The caller's token reaches the encoder: `paint_io::save` checks it
+        // before encoding and immediately before the persist (commit) step, so
+        // a cancelled export never leaves a partial file behind.
+        match paint_io::save(path, snapshot, active, options, cancel) {
+            Err(paint_io::Error::Cancelled) => {
+                return Err(ToolError::cancelled(
+                    "export was cancelled before the commit point; no file was written",
+                ))
+            }
             Ok(()) => {
                 let bytes = std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
                 if bytes == 0 {
@@ -175,6 +194,11 @@ fn write_with_retry(
                 last_error = Some(tool_error);
             }
         }
+        progress.report(
+            u64::from(attempt),
+            Some(u64::from(max_attempts)),
+            "export attempt failed, retrying",
+        );
         if attempt < max_attempts {
             std::thread::sleep(backoff(attempt));
         }
@@ -318,7 +342,16 @@ pub fn export_document(
         quality,
         background: [1.0, 1.0, 1.0],
     };
-    let written = write_with_retry(path, snapshot, active, options, max_attempts)?;
+    let cancel = CancellationToken::default();
+    let written = write_with_retry(
+        path,
+        snapshot,
+        active,
+        options,
+        max_attempts,
+        &cancel,
+        &crate::call::NoProgress,
+    )?;
     verify_signature(path, format)?;
     Ok(written.bytes)
 }

@@ -70,7 +70,10 @@ fn open(ctx: &mut Ctx<'_>, args: Args) -> ToolResult<Value> {
         .with_hint("relative paths resolve against the server working directory"));
     }
 
-    let opened = ctx.docs.open(&path)?;
+    ctx.checkpoint("open_document was cancelled")?;
+    ctx.progress.report(0, Some(1), "importing document");
+    let opened = ctx.docs.open(&path, ctx.cancel)?;
+    ctx.progress.report(1, Some(1), "document imported");
     let entry = ctx.docs.get(&opened.id)?;
     Ok(json!({
         "ok": true,
