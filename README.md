@@ -2,7 +2,7 @@
 
 DrawVerse 绘画内核的无界面 MCP Server（stdio transport）。它把内核 crate 作为库链接，
 对外暴露一组工具：创建/导入文档、图层与混合模式、笔刷加载、压感描边、选区与填充、
-仿射变换、液化，以及 PNG / JPEG / WebP / ORA 导出。
+仿射变换、液化、撤销/重做，以及 PNG / JPEG / WebP / ORA 导出。
 
 - 独立 crate，与 `DrawVerse/` 检出目录同级，不修改内核与 UI 源码。
 - 不依赖 Qt：不链接 Qt，不创建 QML 引擎，不初始化图形后端。`paint-ffi` 以
@@ -122,7 +122,7 @@ cargo run --                  # 启动 stdio MCP Server，等待 JSON-RPC
 
 - `command` 必须是可执行文件的绝对路径，且不要经 shell 包装：stdout 承载协议帧。
 - 路径分隔符用 `/` 即可，Windows 同样接受。
-- 修改配置后重启 Claude Desktop。连接成功后工具列表应包含 17 个工具。
+- 修改配置后重启 Claude Desktop。连接成功后工具列表应包含 19 个工具。
 - 排障时添加 `--verbose`，诊断输出走 stderr，不影响协议。
 
 ### 其他 stdio MCP 客户端
@@ -170,6 +170,8 @@ cargo run --                  # 启动 stdio MCP Server，等待 JSON-RPC
 | `selection_clear` | — | 清除选区。 |
 | `transform` | `matrix{a,b,c,d,e,f}`, `layer_id?`, `interpolation?` | 2×3 仿射：`x' = a·x + b·y + c`，`y' = d·x + e·y + f`，作用于图层当前四边形。 |
 | `liquify` | `tool`(push/bloat/twirl/reconstruct), `center`, `displacement?`, `radius?`, `strength?`, `density?`, `speed?` | 单个液化 dab。 |
+| `undo` | `document_id`, `steps?`(1..1000) | 按历史倒序回退已提交操作；历史耗尽时提前停止并返回 `exhausted: true`，不报错。 |
+| `redo` | `document_id`, `steps?`(1..1000) | 按顺序重放被撤销的操作；撤销后产生新编辑会丢弃 redo 栈。 |
 | `export` | `format`(png/jpeg/webp/ora), `path`, `quality?`, `background?`, `max_attempts?` | 唯一持久化操作：原子写、容器签名校验、瞬时错误重试。 |
 | `document_info` | `document_id` | 只读状态：尺寸、图层栈、混合模式、选区、历史深度、内核 ABI、文档计数。 |
 
@@ -198,6 +200,10 @@ cargo run --                  # 启动 stdio MCP Server，等待 JSON-RPC
 {"name":"close_document","arguments":{"document_id":"doc-1"}}
 ```
 
+`undo` / `redo` 可在任意步骤之后调用，返回值中的 `actions[].kind` 是生成头
+`ui/include/paint_api.h` 的 `PAINT_HISTORY_*` 编号（例如 1 = 画笔、10 = 图层混合模式、
+17 = 蒙版），`actions[].action` 是同一编号的可读名。
+
 在已有文件上继续工作时，把第 1 步替换为 `open_document`，其余步骤相同。
 
 ## 已知边界
@@ -211,6 +217,8 @@ cargo run --                  # 启动 stdio MCP Server，等待 JSON-RPC
 | ABR | 单文件可含多个预设，且可能为 partial | 仅绑定第 1 个；`warnings` 报告预设数量与 partial 状态 |
 | 并发 | 单进程串行处理请求 | 大图导出期间后续请求排队 |
 | 文档数量 | 上限 `--max-documents`（默认 8） | 超限返回 `RESOURCE_LIMIT` 并提示 `close_document` |
+| 历史 | 每文档内存态；单次 `undo`/`redo` 最多 1000 步 | 关闭文档即丢弃；`undo` 只恢复像素与选区，不恢复笔刷/液化工具状态 |
+| 历史裁剪 | 内核按命令数上限裁剪最旧记录（Qt 默认 100） | 裁剪后边界记为 `truncated`，更早的操作无法回退 |
 | 单帧大小 | stdin 按行读取，未设长度上限 | 需要可信客户端 |
 | 画布上限 | 边长 16384，总像素 134,217,728（导出预算） | `create_document` 前置拒绝 |
 

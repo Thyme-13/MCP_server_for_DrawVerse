@@ -8,6 +8,7 @@ pub mod brush;
 pub mod create;
 pub mod export;
 pub mod fill;
+pub mod history;
 pub mod info;
 pub mod layer;
 pub mod lifecycle;
@@ -78,6 +79,8 @@ pub fn tools() -> Vec<Tool> {
         brush::tool(),
         stroke::tool(),
         fill::tool(),
+        history::undo_tool(),
+        history::redo_tool(),
         selection::rectangle_tool(),
         selection::ellipse_tool(),
         selection::lasso_tool(),

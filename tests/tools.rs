@@ -494,3 +494,183 @@ fn document_limit_is_enforced_and_recoverable() {
     );
     assert_eq!(recovered["ok"], true);
 }
+
+fn export_to(bridge: &mut Bridge, document_id: &str, path: &std::path::Path) -> Vec<u8> {
+    ok(
+        bridge,
+        "export",
+        json!({
+            "document_id": document_id, "format": "png", "path": path.display().to_string()
+        }),
+    );
+    std::fs::read(path).expect("read exported png")
+}
+
+#[test]
+fn undo_restores_pixels_and_redo_replays_them() {
+    let mut bridge = bridge();
+    let dir = tempfile::tempdir().expect("temp dir");
+
+    let doc = ok(
+        &mut bridge,
+        "create_document",
+        json!({ "width": 128, "height": 128 }),
+    );
+    let id = doc["document_id"].as_str().unwrap().to_owned();
+    let baseline = export_to(&mut bridge, &id, &dir.path().join("baseline.png"));
+
+    let brush = ok(
+        &mut bridge,
+        "load_brush",
+        json!({ "preset": "round-pressure" }),
+    );
+    let brush_id = brush["brush_id"].as_str().unwrap().to_owned();
+    let painted = ok(
+        &mut bridge,
+        "stroke",
+        json!({
+            "document_id": id, "brush_id": brush_id,
+            "points": [
+                { "x": 12.0, "y": 12.0, "pressure": 0.2 },
+                { "x": 64.0, "y": 64.0, "pressure": 0.9 },
+                { "x": 116.0, "y": 20.0, "pressure": 0.5 }
+            ]
+        }),
+    );
+    assert_eq!(painted["changed"], true);
+    let with_ink = export_to(&mut bridge, &id, &dir.path().join("with-ink.png"));
+    assert_ne!(with_ink, baseline, "the stroke must change pixels");
+
+    let undone = ok(&mut bridge, "undo", json!({ "document_id": id }));
+    assert_eq!(undone["ok"], true);
+    assert_eq!(undone["direction"], "undo");
+    assert_eq!(undone["applied"], 1);
+    assert_eq!(undone["exhausted"], false);
+    assert_eq!(undone["can_undo"], false, "only the stroke was recorded");
+    assert_eq!(undone["can_redo"], true);
+    assert_eq!(undone["history"]["undo"], 0);
+    assert_eq!(undone["history"]["redo"], 1);
+    // PAINT_HISTORY_BRUSH = 1 in ui/include/paint_api.h.
+    assert_eq!(undone["actions"][0]["kind"], 1);
+    assert_eq!(undone["actions"][0]["action"], "brush");
+
+    let reverted = export_to(&mut bridge, &id, &dir.path().join("reverted.png"));
+    assert_eq!(reverted, baseline, "undo must restore the exact pixels");
+
+    let redone = ok(&mut bridge, "redo", json!({ "document_id": id }));
+    assert_eq!(redone["direction"], "redo");
+    assert_eq!(redone["applied"], 1);
+    assert_eq!(redone["actions"][0]["kind"], 1);
+    assert_eq!(redone["can_redo"], false);
+
+    let replayed = export_to(&mut bridge, &id, &dir.path().join("replayed.png"));
+    assert_eq!(replayed, with_ink, "redo must replay the exact pixels");
+
+    // Nothing left to redo: reported, not an error.
+    let nothing = ok(&mut bridge, "redo", json!({ "document_id": id }));
+    assert_eq!(nothing["applied"], 0);
+    assert_eq!(nothing["exhausted"], true);
+    assert_eq!(nothing["ok"], true);
+}
+
+#[test]
+fn undo_steps_are_bounded_and_new_edits_drop_redo() {
+    let mut bridge = bridge();
+    let doc = ok(
+        &mut bridge,
+        "create_document",
+        json!({ "width": 32, "height": 32 }),
+    );
+    let id = doc["document_id"].as_str().unwrap().to_owned();
+    let layer = ok(
+        &mut bridge,
+        "add_layer",
+        json!({ "document_id": id, "name": "ink" }),
+    );
+    let layer_id = layer["layer_id"].as_u64().unwrap();
+
+    for mode in ["multiply", "screen", "overlay"] {
+        ok(
+            &mut bridge,
+            "set_blend",
+            json!({ "document_id": id, "layer_id": layer_id, "blend": mode }),
+        );
+    }
+
+    let depth = ok(&mut bridge, "document_info", json!({ "document_id": id }))["history"]["undo"]
+        .as_u64()
+        .unwrap();
+    assert!(depth >= 4, "add_layer plus three blend changes: {depth}");
+
+    let swept = ok(
+        &mut bridge,
+        "undo",
+        json!({ "document_id": id, "steps": 1000 }),
+    );
+    assert_eq!(swept["applied"], depth, "must stop at the oldest entry");
+    assert_eq!(swept["exhausted"], true);
+    assert_eq!(swept["can_undo"], false);
+    assert_eq!(swept["actions"].as_array().unwrap().len(), depth as usize);
+    // PAINT_HISTORY_LAYER_BLEND = 10.
+    assert_eq!(swept["actions"][0]["kind"], 10);
+
+    let partial = ok(
+        &mut bridge,
+        "redo",
+        json!({ "document_id": id, "steps": 2 }),
+    );
+    assert_eq!(partial["applied"], 2);
+    assert_eq!(partial["exhausted"], false);
+
+    ok(
+        &mut bridge,
+        "set_blend",
+        json!({ "document_id": id, "layer_id": layer_id, "blend": "darken" }),
+    );
+    let discarded = ok(&mut bridge, "redo", json!({ "document_id": id }));
+    assert_eq!(discarded["applied"], 0);
+    assert_eq!(discarded["can_redo"], false);
+}
+
+#[test]
+fn undo_and_redo_validate_arguments() {
+    let mut bridge = bridge();
+    let doc = ok(
+        &mut bridge,
+        "create_document",
+        json!({ "width": 8, "height": 8 }),
+    );
+    let id = doc["document_id"].as_str().unwrap();
+
+    let error = err(&mut bridge, "undo", json!({ "document_id": "doc-999" }));
+    assert_eq!(error["code"], "NOT_FOUND");
+
+    let error = err(
+        &mut bridge,
+        "undo",
+        json!({ "document_id": id, "steps": 0 }),
+    );
+    assert_eq!(error["code"], "INVALID_ARGUMENT");
+    assert_eq!(error["field"], "steps");
+
+    let error = err(
+        &mut bridge,
+        "redo",
+        json!({ "document_id": id, "steps": 1001 }),
+    );
+    assert_eq!(error["code"], "INVALID_ARGUMENT");
+    assert_eq!(error["field"], "steps");
+
+    let error = err(
+        &mut bridge,
+        "redo",
+        json!({ "document_id": id, "count": 2 }),
+    );
+    assert_eq!(error["code"], "INVALID_ARGUMENT");
+    assert_eq!(error["field"], "count");
+
+    // A fresh document has nothing to move through, and says so.
+    let fresh = ok(&mut bridge, "undo", json!({ "document_id": id }));
+    assert_eq!(fresh["applied"], 0);
+    assert_eq!(fresh["exhausted"], true);
+}
