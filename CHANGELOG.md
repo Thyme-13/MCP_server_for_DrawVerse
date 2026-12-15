@@ -8,6 +8,23 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Added
 
+- `stroke` accepts per-call `size` (tip diameter in pixels, 1..=2000) and
+  `spacing` (fraction of the diameter, 0.01..=0.5) overrides. The bridge maps
+  them to the kernel's `Brush.radius` (`size / 2`, clamped to 0.5..=1000) and
+  `Brush.spacing` (`spacing * 2`, clamped to 0.02..=1.0), so one stroke can be
+  thicker, thinner or denser without touching the loaded brush; the result
+  echoes the effective `diameter_px` and `spacing`.
+- Configurable history ceiling: `--max-history-commands <N>` sets the
+  server-wide default for new documents and
+  `create_document.max_history_commands` overrides it per document (both
+  1..=1_000_000; kernel default 100 commands; the 64 MiB byte budget is
+  unchanged). `document_info` reports `history.max_commands`, `max_bytes` and
+  `disk_bytes`.
+- Layer editing tools, each one undoable kernel command: `remove_layer`
+  (optional `keep_group_children` for groups; a layer's mask goes with it),
+  `duplicate_layer`, `reorder_layer` (`above` / `below` / `into` a group /
+  `top`, mapped to `drop_layers`), `set_layer` (rename, visibility, opacity)
+  and `merge_down` (raster into its lower sibling, or flatten a group).
 - `open_document` — import an existing png/jpeg/webp/ora file as a live document
   (ORA keeps its layer stack) so further strokes and exports can build on it.
 - `close_document` — release a document and everything it holds (tiles, undo
@@ -50,6 +67,12 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Changed
 
+- `document_info` layer entries are produced by the same `layer_summary`
+  helper as the layer tools and now include `parent_layer_id`, `visible` and
+  `opacity`; floats echoed to clients are rounded to four decimals.
+- `create_document` echoes the effective `max_history_commands`; layer edit
+  replies include `parent_layer_id` and the updated layer summary.
+
 - Declared MSRV is 1.88, not 1.85. The kernel pins `zip = "=9.0.5"` for ORA
   export and that crate requires Rust 1.88, so 1.85 can never build the
   dependency graph even though the kernel itself declares 1.85. The MSRV job now
@@ -86,8 +109,8 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - README spells out where the optional `DRAWVERSE_REPOSITORY` repository
   variable lives (Settings → Secrets and variables → Actions → Variables) and
   what to put in it, instead of only naming the variable.
-- README's verification record shows the current `cargo test --locked` counts
-  (17 contract + 4 unit) instead of the stale `10 passed`.
+- README's verification record shows the real `cargo test --locked` counts
+  (currently 21 contract + 4 unit) instead of the stale `10 passed`.
 - `docs/feasibility.md` records the pre-implementation probe: the headless,
   Qt-free `create → stroke → export` path and the programmatic pressure-point
   stroke both hold, with file/line evidence.

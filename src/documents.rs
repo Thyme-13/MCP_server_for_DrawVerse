@@ -62,6 +62,9 @@ pub struct Documents {
     entries: BTreeMap<String, DocEntry>,
     next_id: u32,
     max_documents: usize,
+    /// Server-wide undo-command ceiling for new documents; `None` keeps the
+    /// kernel default. A `create_document` argument overrides it per document.
+    history_commands: Option<u32>,
     /// One scratch namespace per process: paged tiles and spilled history land
     /// here instead of in an unbounded anonymous allocation. Dropped with the
     /// registry, which removes the run directory.
@@ -90,16 +93,32 @@ pub struct OpenedDocument {
 
 impl Documents {
     pub fn new(storage: Arc<ScratchSpace>) -> Self {
-        Self::with_limit(DEFAULT_MAX_DOCUMENTS, storage)
+        Self::with_limits(DEFAULT_MAX_DOCUMENTS, None, storage)
     }
 
-    pub fn with_limit(max_documents: usize, storage: Arc<ScratchSpace>) -> Self {
+    pub fn with_limits(
+        max_documents: usize,
+        history_commands: Option<u32>,
+        storage: Arc<ScratchSpace>,
+    ) -> Self {
         Self {
             entries: BTreeMap::new(),
             next_id: 1,
             max_documents: max_documents.max(1),
+            history_commands,
             storage,
         }
+    }
+
+    /// Kernel options for a new document: the per-call override wins over the
+    /// server default, and neither falls back on the kernel's own default (100
+    /// commands, 64 MiB).
+    fn document_options(&self, overridden: Option<u32>) -> DocumentOptions {
+        let mut options = DocumentOptions::default();
+        if let Some(commands) = overridden.or(self.history_commands) {
+            options.max_history_commands = commands as usize;
+        }
+        options
     }
 
     pub fn storage(&self) -> &Arc<ScratchSpace> {
@@ -162,12 +181,13 @@ impl Documents {
         background: Color,
         resolution_x: u32,
         resolution_y: u32,
+        max_history_commands: Option<u32>,
     ) -> ToolResult<String> {
         self.ensure_capacity()?;
         let mut doc = Document::with_storage(
             width,
             height,
-            DocumentOptions::default(),
+            self.document_options(max_history_commands),
             Arc::clone(&self.storage),
         )?;
         // Headless and deterministic: pin the CPU executor instead of letting a
@@ -242,7 +262,7 @@ impl Documents {
         let (mut doc, format) = paint_io::load_with_storage(
             path,
             token,
-            DocumentOptions::default(),
+            self.document_options(None),
             Arc::clone(&self.storage),
         )?;
         // Keep the imported document on the CPU path, same as newly created ones.

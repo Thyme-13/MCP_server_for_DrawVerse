@@ -43,7 +43,11 @@ impl Bridge {
                 .unwrap_or_else(std::env::temp_dir),
             min_free_bytes: limits.scratch_min_free_bytes,
         });
-        let docs = Documents::with_limit(limits.max_documents, Arc::clone(&scratch));
+        let docs = Documents::with_limits(
+            limits.max_documents,
+            limits.history_commands,
+            Arc::clone(&scratch),
+        );
         Self {
             docs,
             brushes: BrushLibrary::new(),

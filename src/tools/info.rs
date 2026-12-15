@@ -3,7 +3,6 @@
 //! Auxiliary tool (not requested in the contract) so an agent can inspect the
 //! result of its own commands without exporting first.
 
-use crate::blend;
 use crate::error::ToolResult;
 use crate::json::Args;
 use crate::tools::{document_id_schema, Ctx, Tool};
@@ -50,27 +49,13 @@ fn run(ctx: &mut Ctx<'_>, args: Args) -> ToolResult<Value> {
     };
     let (width, height) = entry.doc.dimensions();
     let (undo, redo) = entry.doc.history_depth();
+    let options = entry.doc.document_options();
 
     let layers: Vec<Value> = entry
         .doc
         .layers()
         .iter()
-        .map(|layer| {
-            let appearance = layer.appearance();
-            json!({
-                "layer_id": layer.id(),
-                "name": layer.name(),
-                "blend_id": blend::id_of(appearance.blend),
-                "blend": blend::name_of(appearance.blend),
-                "fill": appearance.fill,
-                "clipped": layer.is_clipped(),
-                "mask": layer.is_mask(),
-                "group": layer.is_group(),
-                "mask_linked": layer.mask_linked(),
-                "tiles": layer.retained_tile_count(),
-                "offset": { "x": appearance.offset_x, "y": appearance.offset_y },
-            })
-        })
+        .map(super::layer_summary)
         .collect();
 
     Ok(json!({
@@ -84,7 +69,14 @@ fn run(ctx: &mut Ctx<'_>, args: Args) -> ToolResult<Value> {
         "layers": layers,
         "selection_enabled": entry.doc.selection().enabled(),
         "selection_steps": entry.doc.selection().steps().len(),
-        "history": { "undo": undo, "redo": redo, "bytes": entry.doc.history_bytes() },
+        "history": {
+            "undo": undo,
+            "redo": redo,
+            "bytes": entry.doc.history_bytes(),
+            "disk_bytes": entry.doc.history_disk_bytes(),
+            "max_commands": options.max_history_commands,
+            "max_bytes": options.max_history_bytes,
+        },
         "tile_count": entry.doc.tile_count(),
         "revision": entry.doc.revision(),
         "compute_backend": entry.doc.compute_backend_name(),

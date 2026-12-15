@@ -46,6 +46,15 @@ fn schema() -> Value {
                 "default": 72,
                 "description": "Pixel density recorded as bridge metadata. The kernel stores no DPI and \
                                 no exporter writes it, so this value never changes pixels."
+            },
+            "max_history_commands": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": super::MAX_HISTORY_COMMANDS,
+                "description": "Undo-command ceiling for this document (kernel \
+                                DocumentOptions.max_history_commands, default 100). Overrides \
+                                --max-history-commands; the separate 64 MiB byte budget still trims \
+                                oldest entries. document_info reports the effective limit."
             }
         },
         "required": ["width", "height"],
@@ -54,10 +63,21 @@ fn schema() -> Value {
 }
 
 fn run(ctx: &mut Ctx<'_>, args: Args) -> ToolResult<Value> {
-    args.deny_unknown(&["width", "height", "background", "resolution"])?;
+    args.deny_unknown(&[
+        "width",
+        "height",
+        "background",
+        "resolution",
+        "max_history_commands",
+    ])?;
     let width = args.u32("width", 1, super::MAX_EDGE)?;
     let height = args.u32("height", 1, super::MAX_EDGE)?;
     check_canvas(width, height, "")?;
+    let max_history_commands = if args.has("max_history_commands") {
+        Some(args.u32("max_history_commands", 1, super::MAX_HISTORY_COMMANDS)?)
+    } else {
+        None
+    };
 
     let background = match args.raw("background") {
         Some(value) => Color::parse(value, "background")?,
@@ -77,9 +97,14 @@ fn run(ctx: &mut Ctx<'_>, args: Args) -> ToolResult<Value> {
         }
     };
 
-    let id = ctx
-        .docs
-        .create(width, height, background, resolution_x, resolution_y)?;
+    let id = ctx.docs.create(
+        width,
+        height,
+        background,
+        resolution_x,
+        resolution_y,
+        max_history_commands,
+    )?;
     let entry = ctx.docs.get(&id)?;
 
     Ok(json!({
@@ -91,6 +116,7 @@ fn run(ctx: &mut Ctx<'_>, args: Args) -> ToolResult<Value> {
         "resolution": { "x": resolution_x, "y": resolution_y, "unit": "dpi", "persisted": false },
         "pixel_format": "linear premultiplied RGBA32F",
         "active_layer_id": entry.doc.active_layer(),
+        "max_history_commands": entry.doc.document_options().max_history_commands,
         "compute_backend": entry.doc.compute_backend_name(),
         "warnings": entry.warnings,
     }))

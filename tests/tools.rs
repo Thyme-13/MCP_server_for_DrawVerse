@@ -33,6 +33,11 @@ fn every_tool_is_registered_with_a_schema() {
         "create_document",
         "add_layer",
         "set_blend",
+        "remove_layer",
+        "duplicate_layer",
+        "reorder_layer",
+        "set_layer",
+        "merge_down",
         "load_brush",
         "stroke",
         "fill",
@@ -865,4 +870,829 @@ fn scratch_space_is_configured_and_reported() {
         "the scratch space must report real free space: {}",
         info["scratch"]
     );
+}
+
+// --- 2026-12-15: stroke overrides, history ceiling, layer editing -----------
+
+/// Non-white, non-transparent pixels in an exported PNG, and a crude ink sum
+/// (255 - darkest channel) for comparing translucent deposits.
+fn png_stats(bytes: &[u8]) -> (u64, u64) {
+    let rgba = image::load_from_memory(bytes)
+        .expect("decode exported png")
+        .to_rgba8();
+    let mut covered = 0u64;
+    let mut darkness = 0u64;
+    for pixel in rgba.pixels() {
+        let [r, g, b, a] = pixel.0;
+        if a == 0 {
+            continue;
+        }
+        let darkest = r.min(g).min(b);
+        if darkest < 250 {
+            covered += 1;
+            darkness += u64::from(255 - darkest);
+        }
+    }
+    (covered, darkness)
+}
+
+fn canvas_160(bridge: &mut Bridge) -> String {
+    ok(
+        bridge,
+        "create_document",
+        json!({ "width": 160, "height": 160 }),
+    )["document_id"]
+        .as_str()
+        .unwrap()
+        .to_owned()
+}
+
+fn paint_line(bridge: &mut Bridge, doc: &str, brush_id: &str, extra: Value) -> Value {
+    let mut args = json!({
+        "document_id": doc, "brush_id": brush_id,
+        "points": [
+            { "x": 20.0, "y": 80.0, "pressure": 1.0 },
+            { "x": 140.0, "y": 80.0, "pressure": 1.0 }
+        ]
+    });
+    for (key, value) in extra.as_object().expect("override object") {
+        args[key] = value.clone();
+    }
+    ok(bridge, "stroke", args)
+}
+
+#[test]
+fn stroke_size_and_spacing_override_the_loaded_brush() {
+    let mut bridge = bridge();
+    let dir = tempfile::tempdir().expect("temp dir");
+    let fine = ok(&mut bridge, "load_brush", json!({ "preset": "round-fine" }));
+    let fine_id = fine["brush_id"].as_str().unwrap().to_owned();
+    let translucent = ok(
+        &mut bridge,
+        "load_brush",
+        json!({ "preset": "round-translucent" }),
+    );
+    let translucent_id = translucent["brush_id"].as_str().unwrap().to_owned();
+
+    let measure =
+        |bridge: &mut Bridge, brush: &str, extra: Value, name: &str| -> (Value, u64, u64) {
+            let doc = canvas_160(bridge);
+            let response = paint_line(bridge, &doc, brush, extra);
+            let bytes = export_to(bridge, &doc, &dir.path().join(format!("{name}.png")));
+            let (covered, darkness) = png_stats(&bytes);
+            ok(bridge, "close_document", json!({ "document_id": doc }));
+            (response, covered, darkness)
+        };
+
+    let (default_resp, default_cover, _) = measure(&mut bridge, &fine_id, json!({}), "default");
+    assert_eq!(default_resp["brush"]["diameter_px"], 6.0);
+    let (small_resp, small_cover, _) =
+        measure(&mut bridge, &fine_id, json!({ "size": 2 }), "small");
+    assert_eq!(small_resp["brush"]["diameter_px"], 2.0);
+    let (big_resp, big_cover, _) = measure(&mut bridge, &fine_id, json!({ "size": 48 }), "big");
+    assert_eq!(big_resp["brush"]["diameter_px"], 48.0);
+    assert!(
+        small_cover < default_cover,
+        "size 2 covered {small_cover}, preset 6 px covered {default_cover}"
+    );
+    assert!(
+        big_cover > default_cover * 4,
+        "size 48 covered {big_cover}, preset 6 px covered {default_cover}"
+    );
+
+    // Per call: the loaded brush keeps its own diameter afterwards.
+    let (after_resp, _, _) = measure(&mut bridge, &fine_id, json!({}), "after");
+    assert_eq!(after_resp["brush"]["diameter_px"], 6.0);
+
+    let (tight_resp, tight_cover, tight_dark) = measure(
+        &mut bridge,
+        &translucent_id,
+        json!({ "size": 48, "spacing": 0.02 }),
+        "tight",
+    );
+    assert_eq!(tight_resp["brush"]["spacing"], 0.02);
+    let (loose_resp, loose_cover, loose_dark) = measure(
+        &mut bridge,
+        &translucent_id,
+        json!({ "size": 48, "spacing": 0.5 }),
+        "loose",
+    );
+    assert_eq!(loose_resp["brush"]["spacing"], 0.5);
+    assert!(
+        tight_cover > loose_cover,
+        "spacing 0.02 must cover more of the line than spacing 0.5 ({tight_cover} vs {loose_cover})"
+    );
+    assert!(
+        tight_dark > loose_dark,
+        "spacing 0.02 must deposit more ink than spacing 0.5 ({tight_dark} vs {loose_dark})"
+    );
+
+    let doc = canvas_160(&mut bridge);
+    for (label, extra, field, code) in [
+        (
+            "size too small",
+            json!({ "size": 0.5 }),
+            "size",
+            "INVALID_ARGUMENT",
+        ),
+        (
+            "size too large",
+            json!({ "size": 2001 }),
+            "size",
+            "INVALID_ARGUMENT",
+        ),
+        (
+            "spacing too small",
+            json!({ "spacing": 0.001 }),
+            "spacing",
+            "INVALID_ARGUMENT",
+        ),
+        (
+            "spacing too large",
+            json!({ "spacing": 0.6 }),
+            "spacing",
+            "INVALID_ARGUMENT",
+        ),
+        ("typo", json!({ "sizee": 12 }), "sizee", "INVALID_ARGUMENT"),
+        (
+            "wrong type",
+            json!({ "size": "big" }),
+            "size",
+            "INVALID_ARGUMENT",
+        ),
+    ] {
+        let mut args = json!({
+            "document_id": doc, "brush_id": fine_id,
+            "points": [{ "x": 20.0, "y": 80.0 }]
+        });
+        for (key, value) in extra.as_object().unwrap() {
+            args[key] = value.clone();
+        }
+        let error = err(&mut bridge, "stroke", args);
+        assert_eq!(error["code"], code, "{label}: {error}");
+        assert_eq!(error["field"], field, "{label}: {error}");
+    }
+}
+
+#[test]
+fn history_ceiling_is_configurable_per_document_and_by_server_default() {
+    let mut plain = Bridge::new(Limits::default());
+    let plain_doc = ok(
+        &mut plain,
+        "create_document",
+        json!({ "width": 8, "height": 8 }),
+    );
+    assert_eq!(
+        plain_doc["max_history_commands"], 100,
+        "kernel DocumentOptions default"
+    );
+
+    let mut limited = Bridge::new(Limits {
+        history_commands: Some(2),
+        ..Limits::default()
+    });
+    let defaulted = ok(
+        &mut limited,
+        "create_document",
+        json!({ "width": 16, "height": 16 }),
+    );
+    assert_eq!(defaulted["max_history_commands"], 2);
+    let overridden = ok(
+        &mut limited,
+        "create_document",
+        json!({ "width": 16, "height": 16, "max_history_commands": 7 }),
+    );
+    assert_eq!(
+        overridden["max_history_commands"], 7,
+        "the per-document argument beats the server default"
+    );
+    let info = ok(
+        &mut limited,
+        "document_info",
+        json!({ "document_id": defaulted["document_id"] }),
+    );
+    assert_eq!(info["history"]["max_commands"], 2);
+
+    let mut bridge = bridge();
+    let doc = ok(
+        &mut bridge,
+        "create_document",
+        json!({ "width": 32, "height": 32, "max_history_commands": 3 }),
+    );
+    assert_eq!(doc["max_history_commands"], 3);
+    let id = doc["document_id"].as_str().unwrap().to_owned();
+    let layer = ok(
+        &mut bridge,
+        "add_layer",
+        json!({ "document_id": id, "name": "ink" }),
+    );
+    let layer_id = layer["layer_id"].as_u64().unwrap();
+    for mode in [
+        "multiply",
+        "screen",
+        "overlay",
+        "darken",
+        "lighten",
+        "color-dodge",
+    ] {
+        ok(
+            &mut bridge,
+            "set_blend",
+            json!({ "document_id": id, "layer_id": layer_id, "blend": mode }),
+        );
+    }
+
+    let info = ok(&mut bridge, "document_info", json!({ "document_id": id }));
+    assert_eq!(info["history"]["max_commands"], 3);
+    assert!(info["history"]["max_bytes"].as_u64().unwrap() > 0);
+    assert_eq!(
+        info["history"]["undo"], 3,
+        "one add_layer plus six blends, trimmed to the ceiling of 3"
+    );
+    let undone = ok(
+        &mut bridge,
+        "undo",
+        json!({ "document_id": id, "steps": 50 }),
+    );
+    assert_eq!(undone["applied"], 3);
+    assert_eq!(undone["exhausted"], true);
+    assert_eq!(undone["can_undo"], false);
+    assert_eq!(undone["can_redo"], true);
+    assert_eq!(undone["actions"].as_array().unwrap().len(), 3);
+    // PAINT_HISTORY_LAYER_BLEND = 10: the three surviving entries are blends.
+    assert_eq!(undone["actions"][0]["kind"], 10);
+    let redone = ok(
+        &mut bridge,
+        "redo",
+        json!({ "document_id": id, "steps": 3 }),
+    );
+    assert_eq!(redone["applied"], 3);
+    ok(&mut bridge, "close_document", json!({ "document_id": id }));
+
+    for value in [0, 1_000_001] {
+        let error = err(
+            &mut bridge,
+            "create_document",
+            json!({ "width": 8, "height": 8, "max_history_commands": value }),
+        );
+        assert_eq!(error["code"], "INVALID_ARGUMENT");
+        assert_eq!(error["field"], "max_history_commands");
+    }
+}
+
+fn layer_ids(bridge: &mut Bridge, doc: &str) -> Vec<u64> {
+    ok(bridge, "document_info", json!({ "document_id": doc }))["layers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|layer| layer["layer_id"].as_u64().unwrap())
+        .collect()
+}
+
+fn layer_of(info: &Value, id: u64) -> &Value {
+    info["layers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|layer| layer["layer_id"] == id)
+        .unwrap_or_else(|| panic!("layer {id} missing from {info}"))
+}
+
+#[test]
+fn layer_editing_renames_duplicates_reorders_and_removes() {
+    let mut bridge = bridge();
+    let doc = ok(
+        &mut bridge,
+        "create_document",
+        json!({ "width": 64, "height": 64 }),
+    );
+    let id = doc["document_id"].as_str().unwrap().to_owned();
+    let base = doc["active_layer_id"].as_u64().unwrap();
+    let a = ok(
+        &mut bridge,
+        "add_layer",
+        json!({ "document_id": id, "name": "a" }),
+    )["layer_id"]
+        .as_u64()
+        .unwrap();
+    let b = ok(
+        &mut bridge,
+        "add_layer",
+        json!({ "document_id": id, "name": "b" }),
+    )["layer_id"]
+        .as_u64()
+        .unwrap();
+    assert_eq!(layer_ids(&mut bridge, &id), vec![base, a, b]);
+
+    // set_layer: rename, hide and set opacity in one call.
+    let edited = ok(
+        &mut bridge,
+        "set_layer",
+        json!({
+            "document_id": id, "layer_id": a, "name": "ink", "visible": false, "opacity": 0.25
+        }),
+    );
+    assert_eq!(edited["layer"]["name"], "ink");
+    assert_eq!(edited["layer"]["visible"], false);
+    assert_eq!(edited["layer"]["opacity"], 0.25);
+    let info = ok(&mut bridge, "document_info", json!({ "document_id": id }));
+    let ink = layer_of(&info, a);
+    assert_eq!(ink["name"], "ink");
+    assert_eq!(ink["visible"], false);
+    assert_eq!(ink["opacity"], 0.25);
+    // A partial update leaves the other properties alone.
+    let shown = ok(
+        &mut bridge,
+        "set_layer",
+        json!({ "document_id": id, "layer_id": a, "visible": true }),
+    );
+    assert_eq!(shown["layer"]["visible"], true);
+    assert_eq!(shown["layer"]["opacity"], 0.25);
+    assert_eq!(shown["layer"]["name"], "ink");
+
+    for (label, args, field) in [
+        (
+            "no fields",
+            json!({ "document_id": id, "layer_id": a }),
+            "arguments",
+        ),
+        (
+            "opacity",
+            json!({ "document_id": id, "layer_id": a, "opacity": 1.5 }),
+            "opacity",
+        ),
+        (
+            "visible",
+            json!({ "document_id": id, "layer_id": a, "visible": "yes" }),
+            "visible",
+        ),
+        (
+            "blank name",
+            json!({ "document_id": id, "layer_id": a, "name": "   " }),
+            "name",
+        ),
+        (
+            "typo",
+            json!({ "document_id": id, "layer_id": a, "opactiy": 0.5 }),
+            "opactiy",
+        ),
+    ] {
+        let error = err(&mut bridge, "set_layer", args);
+        assert_eq!(error["code"], "INVALID_ARGUMENT", "{label}: {error}");
+        assert_eq!(error["field"], field, "{label}: {error}");
+    }
+    let error = err(
+        &mut bridge,
+        "set_layer",
+        json!({ "document_id": id, "layer_id": 9999, "visible": true }),
+    );
+    assert_eq!(error["code"], "NOT_FOUND");
+    assert_eq!(error["field"], "layer_id");
+
+    // duplicate_layer: copy sits directly above the source and becomes active.
+    let dup = ok(
+        &mut bridge,
+        "duplicate_layer",
+        json!({ "document_id": id, "layer_id": b }),
+    );
+    let dup_id = dup["layer_id"].as_u64().unwrap();
+    assert!(dup_id > b, "layer ids grow");
+    assert_eq!(dup["source_layer_id"], b);
+    assert_eq!(dup["active_layer_id"], dup_id);
+    assert_ne!(
+        dup["layer"]["name"], "b",
+        "the kernel gives the copy its own name"
+    );
+    assert_eq!(
+        layer_ids(&mut bridge, &id),
+        vec![base, a, b, dup_id],
+        "copy sits directly above the source"
+    );
+    let error = err(
+        &mut bridge,
+        "duplicate_layer",
+        json!({ "document_id": id, "layer_id": 9999 }),
+    );
+    assert_eq!(error["code"], "NOT_FOUND");
+    assert_eq!(error["field"], "layer_id");
+
+    // reorder_layer on a fresh stack [base2, x, y].
+    let doc2 = ok(
+        &mut bridge,
+        "create_document",
+        json!({ "width": 32, "height": 32 }),
+    );
+    let id2 = doc2["document_id"].as_str().unwrap().to_owned();
+    let base2 = doc2["active_layer_id"].as_u64().unwrap();
+    let x = ok(
+        &mut bridge,
+        "add_layer",
+        json!({ "document_id": id2, "name": "x" }),
+    )["layer_id"]
+        .as_u64()
+        .unwrap();
+    let y = ok(
+        &mut bridge,
+        "add_layer",
+        json!({ "document_id": id2, "name": "y" }),
+    )["layer_id"]
+        .as_u64()
+        .unwrap();
+    assert_eq!(layer_ids(&mut bridge, &id2), vec![base2, x, y]);
+
+    let moved = ok(
+        &mut bridge,
+        "reorder_layer",
+        json!({ "document_id": id2, "layer_id": x, "position": "top" }),
+    );
+    assert_eq!(moved["parent_layer_id"], 0);
+    assert_eq!(layer_ids(&mut bridge, &id2), vec![base2, y, x]);
+    ok(
+        &mut bridge,
+        "reorder_layer",
+        json!({
+            "document_id": id2, "layer_id": x, "position": "below", "target_layer_id": y
+        }),
+    );
+    assert_eq!(layer_ids(&mut bridge, &id2), vec![base2, x, y]);
+    ok(
+        &mut bridge,
+        "reorder_layer",
+        json!({
+            "document_id": id2, "layer_id": x, "position": "above", "target_layer_id": y
+        }),
+    );
+    assert_eq!(layer_ids(&mut bridge, &id2), vec![base2, y, x]);
+
+    for (label, args, code, field) in [
+        (
+            "missing target",
+            json!({ "document_id": id2, "layer_id": x, "position": "above" }),
+            "INVALID_ARGUMENT",
+            "target_layer_id",
+        ),
+        (
+            "top with target",
+            json!({ "document_id": id2, "layer_id": x, "position": "top", "target_layer_id": y }),
+            "INVALID_ARGUMENT",
+            "target_layer_id",
+        ),
+        (
+            "into raster",
+            json!({ "document_id": id2, "layer_id": x, "position": "into", "target_layer_id": y }),
+            "INVALID_ARGUMENT",
+            "target_layer_id",
+        ),
+        (
+            "unknown position",
+            json!({ "document_id": id2, "layer_id": x, "position": "middle", "target_layer_id": y }),
+            "INVALID_ARGUMENT",
+            "position",
+        ),
+        (
+            "missing target layer",
+            json!({ "document_id": id2, "layer_id": x, "position": "above", "target_layer_id": 9999 }),
+            "NOT_FOUND",
+            "target_layer_id",
+        ),
+        (
+            "missing layer",
+            json!({ "document_id": id2, "layer_id": 9999, "position": "top" }),
+            "NOT_FOUND",
+            "layer_id",
+        ),
+    ] {
+        let error = err(&mut bridge, "reorder_layer", args);
+        assert_eq!(error["code"], code, "{label}: {error}");
+        assert_eq!(error["field"], field, "{label}: {error}");
+    }
+
+    // remove_layer on a layer that owns a mask takes the mask with it, in one
+    // undo step.
+    let masked = ok(
+        &mut bridge,
+        "add_layer",
+        json!({ "document_id": id2, "name": "m", "mask": true }),
+    );
+    let owner = masked["layer_id"].as_u64().unwrap();
+    let mask = masked["mask_layer_id"].as_u64().unwrap();
+    let removed = ok(
+        &mut bridge,
+        "remove_layer",
+        json!({ "document_id": id2, "layer_id": owner }),
+    );
+    let mut removed_ids: Vec<u64> = removed["removed_layer_ids"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|id| id.as_u64().unwrap())
+        .collect();
+    removed_ids.sort_unstable();
+    let mut expected = vec![owner, mask];
+    expected.sort_unstable();
+    assert_eq!(removed_ids, expected);
+    assert_eq!(removed["remaining_layers"], 3);
+    let remaining = layer_ids(&mut bridge, &id2);
+    assert!(!remaining.contains(&owner) && !remaining.contains(&mask));
+    let error = err(
+        &mut bridge,
+        "remove_layer",
+        json!({ "document_id": id2, "layer_id": 9999 }),
+    );
+    assert_eq!(error["code"], "NOT_FOUND");
+    assert_eq!(error["field"], "layer_id");
+    let restored = ok(&mut bridge, "undo", json!({ "document_id": id2 }));
+    assert_eq!(restored["applied"], 1);
+    let after_undo = layer_ids(&mut bridge, &id2);
+    assert!(after_undo.contains(&owner) && after_undo.contains(&mask));
+    // Duplicating a masked layer copies its mask as well.
+    let dup_masked = ok(
+        &mut bridge,
+        "duplicate_layer",
+        json!({ "document_id": id2, "layer_id": owner }),
+    );
+    let dup_masked_id = dup_masked["layer_id"].as_u64().unwrap();
+    assert!(dup_masked_id != owner && dup_masked_id != mask);
+    assert_eq!(
+        layer_ids(&mut bridge, &id2).len(),
+        after_undo.len() + 2,
+        "the copy brings its own mask"
+    );
+
+    // merge_down on a fresh stack [base3, p, q].
+    let doc3 = ok(
+        &mut bridge,
+        "create_document",
+        json!({ "width": 32, "height": 32 }),
+    );
+    let id3 = doc3["document_id"].as_str().unwrap().to_owned();
+    let p = ok(
+        &mut bridge,
+        "add_layer",
+        json!({ "document_id": id3, "name": "p" }),
+    )["layer_id"]
+        .as_u64()
+        .unwrap();
+    let q = ok(
+        &mut bridge,
+        "add_layer",
+        json!({ "document_id": id3, "name": "q" }),
+    )["layer_id"]
+        .as_u64()
+        .unwrap();
+    let merged = ok(
+        &mut bridge,
+        "merge_down",
+        json!({ "document_id": id3, "layer_id": p }),
+    );
+    let m = merged["layer_id"].as_u64().unwrap();
+    assert_eq!(merged["source_layer_id"], p);
+    assert_eq!(merged["layer"]["name"], "p");
+    assert_eq!(layer_ids(&mut bridge, &id3), vec![m, q]);
+    // The bottom layer has nothing below it.
+    let error = err(
+        &mut bridge,
+        "merge_down",
+        json!({ "document_id": id3, "layer_id": m }),
+    );
+    assert_eq!(error["code"], "INVALID_ARGUMENT");
+    assert_eq!(error["field"], "layer_id");
+
+    // Removing every layer is allowed by the kernel and reported with a hint.
+    ok(
+        &mut bridge,
+        "remove_layer",
+        json!({ "document_id": id3, "layer_id": q }),
+    );
+    let last = ok(
+        &mut bridge,
+        "remove_layer",
+        json!({ "document_id": id3, "layer_id": m }),
+    );
+    assert_eq!(last["remaining_layers"], 0);
+    assert!(last["warnings"][0]
+        .as_str()
+        .unwrap()
+        .contains("no layers left"));
+    let reborn = ok(
+        &mut bridge,
+        "add_layer",
+        json!({ "document_id": id3, "name": "fresh" }),
+    );
+    assert_eq!(reborn["active_layer_id"], reborn["layer_id"]);
+}
+
+fn crc32(data: &[u8]) -> u32 {
+    let mut crc = 0xFFFF_FFFFu32;
+    for byte in data {
+        crc ^= u32::from(*byte);
+        for _ in 0..8 {
+            let mask = (crc & 1).wrapping_neg();
+            crc = (crc >> 1) ^ (0xEDB8_8320 & mask);
+        }
+    }
+    !crc
+}
+
+/// Minimal stored (uncompressed) zip writer, just enough for a tiny ORA fixture.
+fn stored_zip(entries: &[(&str, &[u8])]) -> Vec<u8> {
+    let mut out = Vec::new();
+    let mut directory = Vec::new();
+    for (name, data) in entries {
+        let offset = out.len() as u32;
+        let crc = crc32(data);
+        let size = data.len() as u32;
+        let name_bytes = name.as_bytes();
+
+        out.extend_from_slice(&0x0403_4b50u32.to_le_bytes());
+        out.extend_from_slice(&20u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&crc.to_le_bytes());
+        out.extend_from_slice(&size.to_le_bytes());
+        out.extend_from_slice(&size.to_le_bytes());
+        out.extend_from_slice(&(name_bytes.len() as u16).to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(name_bytes);
+        out.extend_from_slice(data);
+
+        directory.extend_from_slice(&0x0201_4b50u32.to_le_bytes());
+        directory.extend_from_slice(&20u16.to_le_bytes());
+        directory.extend_from_slice(&20u16.to_le_bytes());
+        directory.extend_from_slice(&0u16.to_le_bytes());
+        directory.extend_from_slice(&0u16.to_le_bytes());
+        directory.extend_from_slice(&0u16.to_le_bytes());
+        directory.extend_from_slice(&0u16.to_le_bytes());
+        directory.extend_from_slice(&crc.to_le_bytes());
+        directory.extend_from_slice(&size.to_le_bytes());
+        directory.extend_from_slice(&size.to_le_bytes());
+        directory.extend_from_slice(&(name_bytes.len() as u16).to_le_bytes());
+        directory.extend_from_slice(&0u16.to_le_bytes());
+        directory.extend_from_slice(&0u16.to_le_bytes());
+        directory.extend_from_slice(&0u16.to_le_bytes());
+        directory.extend_from_slice(&0u16.to_le_bytes());
+        directory.extend_from_slice(&0u32.to_le_bytes());
+        directory.extend_from_slice(&offset.to_le_bytes());
+        directory.extend_from_slice(name_bytes);
+    }
+    let directory_offset = out.len() as u32;
+    let directory_size = directory.len() as u32;
+    out.extend_from_slice(&directory);
+    out.extend_from_slice(&0x0605_4b50u32.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(&(entries.len() as u16).to_le_bytes());
+    out.extend_from_slice(&(entries.len() as u16).to_le_bytes());
+    out.extend_from_slice(&directory_size.to_le_bytes());
+    out.extend_from_slice(&directory_offset.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out
+}
+
+fn png_rgba(width: u32, height: u32, rgba: [u8; 4]) -> Vec<u8> {
+    use image::ImageEncoder;
+    let mut buffer = Vec::new();
+    let image = image::RgbaImage::from_pixel(width, height, image::Rgba(rgba));
+    image::codecs::png::PngEncoder::new(&mut buffer)
+        .write_image(
+            image.as_raw(),
+            width,
+            height,
+            image::ExtendedColorType::Rgba8,
+        )
+        .expect("encode png");
+    buffer
+}
+
+/// A 16x16 OpenRaster file with two layers and one group: base, group(child).
+fn grouped_ora() -> Vec<u8> {
+    let transparent = png_rgba(16, 16, [0, 0, 0, 0]);
+    let white = png_rgba(16, 16, [255, 255, 255, 255]);
+    let stack = r#"<?xml version="1.0" encoding="UTF-8"?>
+<image version="0.0.3" w="16" h="16" xres="72" yres="72">
+  <stack>
+    <layer name="base" src="data/layer0.png" x="0" y="0" opacity="1.0" visibility="visible" composite-op="svg:src-over"/>
+    <stack name="group" opacity="1.0" visibility="visible" composite-op="svg:src-over">
+      <layer name="child" src="data/layer1.png" x="0" y="0" opacity="1.0" visibility="visible" composite-op="svg:src-over"/>
+    </stack>
+  </stack>
+</image>
+"#;
+    stored_zip(&[
+        ("mimetype", b"image/openraster"),
+        ("stack.xml", stack.as_bytes()),
+        ("mergedimage.png", &white),
+        ("Thumbnails/thumbnail.png", &white),
+        ("data/layer0.png", &transparent),
+        ("data/layer1.png", &transparent),
+    ])
+}
+
+#[test]
+fn imported_groups_accept_reorder_into_keep_children_and_flatten() {
+    let mut bridge = bridge();
+    let dir = tempfile::tempdir().expect("temp dir");
+    let ora_path = dir.path().join("grouped.ora");
+    std::fs::write(&ora_path, grouped_ora()).expect("write fixture");
+    let path = ora_path.display().to_string();
+
+    let opened = ok(&mut bridge, "open_document", json!({ "path": path }));
+    assert_eq!(opened["layers"], 3);
+    let id = opened["document_id"].as_str().unwrap().to_owned();
+    let info = ok(&mut bridge, "document_info", json!({ "document_id": id }));
+    let layers = info["layers"].as_array().unwrap().clone();
+    let group = layers
+        .iter()
+        .find(|layer| layer["group"] == true)
+        .expect("group imported");
+    let group_id = group["layer_id"].as_u64().unwrap();
+    let child = layers
+        .iter()
+        .find(|layer| layer["name"] == "child")
+        .expect("child imported");
+    let child_id = child["layer_id"].as_u64().unwrap();
+    assert_eq!(child["parent_layer_id"], group_id);
+
+    // The only child has no lower sibling inside its group.
+    let error = err(
+        &mut bridge,
+        "merge_down",
+        json!({ "document_id": id, "layer_id": child_id }),
+    );
+    assert_eq!(error["code"], "INVALID_ARGUMENT");
+    assert_eq!(error["field"], "layer_id");
+
+    // A new layer lands in the root stack; "into" moves it inside the group.
+    let extra = ok(
+        &mut bridge,
+        "add_layer",
+        json!({ "document_id": id, "name": "extra" }),
+    );
+    let extra_id = extra["layer_id"].as_u64().unwrap();
+    let moved = ok(
+        &mut bridge,
+        "reorder_layer",
+        json!({
+            "document_id": id, "layer_id": extra_id, "position": "into", "target_layer_id": group_id
+        }),
+    );
+    assert_eq!(moved["parent_layer_id"], group_id);
+    let info = ok(&mut bridge, "document_info", json!({ "document_id": id }));
+    assert_eq!(layer_of(&info, extra_id)["parent_layer_id"], group_id);
+
+    // "into" places the moved layer above the existing children, so the moved
+    // layer now has the child as its lower sibling and merges into it.
+    let merged = ok(
+        &mut bridge,
+        "merge_down",
+        json!({ "document_id": id, "layer_id": extra_id }),
+    );
+    let merged_id = merged["layer_id"].as_u64().unwrap();
+    assert_eq!(merged["parent_layer_id"], group_id);
+    assert_eq!(merged["layer"]["name"], "extra");
+
+    // keep_group_children deletes only the group container.
+    let removed = ok(
+        &mut bridge,
+        "remove_layer",
+        json!({ "document_id": id, "layer_id": group_id, "keep_group_children": true }),
+    );
+    assert_eq!(removed["removed_layer_ids"], json!([group_id]));
+    assert_eq!(removed["remaining_layers"], 2, "base plus the merged child");
+    let info = ok(&mut bridge, "document_info", json!({ "document_id": id }));
+    assert_eq!(layer_of(&info, merged_id)["parent_layer_id"], 0);
+    assert!(info["layers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|layer| layer["layer_id"] != group_id));
+
+    // A group target flattens itself into one raster layer; undo restores it.
+    let reopened = ok(&mut bridge, "open_document", json!({ "path": path }));
+    let id2 = reopened["document_id"].as_str().unwrap().to_owned();
+    let info = ok(&mut bridge, "document_info", json!({ "document_id": id2 }));
+    let group2 = info["layers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|layer| layer["group"] == true)
+        .expect("group imported")["layer_id"]
+        .as_u64()
+        .unwrap();
+    let flat = ok(
+        &mut bridge,
+        "merge_down",
+        json!({ "document_id": id2, "layer_id": group2 }),
+    );
+    let flat_id = flat["layer_id"].as_u64().unwrap();
+    assert_eq!(flat["parent_layer_id"], 0);
+    let ids = layer_ids(&mut bridge, &id2);
+    assert_eq!(ids.len(), 2, "base plus the flattened group");
+    assert!(ids.contains(&flat_id));
+    let undone = ok(&mut bridge, "undo", json!({ "document_id": id2 }));
+    assert_eq!(undone["applied"], 1);
+    assert_eq!(layer_ids(&mut bridge, &id2).len(), 3);
+    assert!(layer_ids(&mut bridge, &id2).contains(&group2));
 }

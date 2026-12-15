@@ -1,7 +1,7 @@
 # MCP_server_for_DrawVerse
 
 DrawVerse 绘画内核的无界面 MCP Server（stdio transport）。它把内核 crate 作为库链接，
-对外暴露一组工具：创建/导入文档、图层与混合模式、笔刷加载、压感描边、选区与填充、
+对外暴露一组工具：创建/导入文档、图层编辑与混合模式、笔刷加载、压感描边、选区与填充、
 仿射变换、液化、撤销/重做、画布预览，以及 PNG / JPEG / WebP / ORA 导出。
 
 - 独立 crate，与 `DrawVerse/` 检出目录同级，不修改内核与 UI 源码。
@@ -84,7 +84,7 @@ python install.py --no-build         # 复用已有产物，只做定位与验�
 
 ```bash
 cargo build
-cargo test                    # 17 个契约测试 + 4 个单元测试
+cargo test                    # 21 个契约测试 + 4 个单元测试
 cargo run --example pipeline  # 端到端：create → brush → stroke → export，并解码校验像素
 cargo run -- --self-check     # 不接客户端的一次性自检（含 preview），输出 JSON
 cargo run --                  # 启动 stdio MCP Server，等待 JSON-RPC
@@ -102,6 +102,7 @@ cargo run --                  # 启动 stdio MCP Server，等待 JSON-RPC
 | `--export-root <DIR>` | 所有导出路径必须位于该目录内；`..` 逃逸会被拒绝；目录不存在时自动创建 |
 | `--max-points <N>` | 单次 `stroke` 的最大点数，默认 100000 |
 | `--max-documents <N>` | 同时打开的文档上限，默认 8；超限返回 `RESOURCE_LIMIT` 并提示 `close_document` |
+| `--max-history-commands <N>` | 每个文档保留的撤销命令数上限，1..=1000000，默认 100（内核默认）；`create_document` 的 `max_history_commands` 可按文档覆盖；字节上限固定 64 MiB |
 | `--scratch-dir <DIR>` | 内核暂存命名空间（分页瓦片与溢出历史），默认系统临时目录；不在 crate 目录内 |
 | `--scratch-min-free-mb <N>` | 暂存页要求的最低可用空间，默认 512 MiB |
 | `--verbose` | 将协议与诊断信息写入 stderr（stdout 仅承载协议帧） |
@@ -158,7 +159,7 @@ Linux / macOS 仅由 CI 覆盖。
 
 - `command` 必须是可执行文件的绝对路径，且不要经 shell 包装：stdout 承载协议帧。
 - 路径分隔符用 `/` 即可，Windows 同样接受。
-- 修改配置后重启 Claude Desktop。连接成功后工具列表应包含 20 个工具。
+- 修改配置后重启 Claude Desktop。连接成功后工具列表应包含 25 个工具。
 - 排障时添加 `--verbose`，诊断输出走 stderr，不影响协议。
 
 ### 其他 stdio MCP 客户端
@@ -191,13 +192,18 @@ Linux / macOS 仅由 CI 覆盖。
 
 | 工具 | 主要参数 | 说明 |
 | --- | --- | --- |
-| `create_document` | `width`, `height`, `background?`, `resolution?` | 创建内存文档。白色背景为 O(1) 路径；其它纯色背景受 4096×4096 桶填充预算限制。`resolution` 仅作元数据（内核不存 DPI）。 |
+| `create_document` | `width`, `height`, `background?`, `resolution?`, `max_history_commands?` | 创建内存文档。白色背景为 O(1) 路径；其它纯色背景受 4096×4096 桶填充预算限制。`resolution` 仅作元数据（内核不存 DPI）。`max_history_commands`（1..=1000000）覆盖本服务默认的命令历史上限，响应回显生效值。 |
 | `open_document` | `path` | 导入 png/jpeg/webp/ora 为活动文档；ORA 保留图层栈，扁平格式为单层；源文件只读。 |
 | `close_document` | `document_id` | 释放文档及其瓦片、历史、scratch，返回释放量；不写盘。 |
 | `add_layer` | `name?`, `blend?`, `clipped?`, `mask?`, `fill?` | 新增像素层，可同时设置混合模式（0..26）、剪贴、蒙版、填充率。 |
 | `set_blend` | `layer_id`, `blend` | 修改混合模式，接受 ABI id 或名称（如 `"soft-light"`）。 |
+| `remove_layer` | `layer_id`, `keep_group_children?` | 删除图层及其蒙版/子树（内核 `remove_layers`），单条历史命令；对组传 `keep_group_children: true` 只删组容器并把子节点提升到父级。删除到 0 层时 `warnings` 提示需先 `add_layer`。 |
+| `duplicate_layer` | `layer_id` | 复制图层（含蒙版与组子树）到源层正上方并设为活动层，返回新 `layer_id`、同名摘要；副本名由内核生成（`<原名> 副本`）。 |
+| `reorder_layer` | `layer_id`, `position`, `target_layer_id?` | 调整栈内位置（内核 `drop_layers`）：`above` / `below` / `into`（目标须为组）/ `top`（根栈顶，不允许 target）。不改像素与活动层。 |
+| `set_layer` | `layer_id`, `name?`, `visible?`, `opacity?` | 至少传一项；改名走 `rename_layer`，可见性与不透明度走 `set_layer_properties`（先属性后改名，锁定图层失败时不留下半改状态）。 |
+| `merge_down` | `layer_id` | 栅格层与同组正下方图层合并，或把组展平为单层（内核 `merge_layers`）；新层沿用上层名称并成为活动层。下方无同级图层时返回 `INVALID_ARGUMENT`。 |
 | `load_brush` | `path` \| `preset` | 加载 `.vbr` / `.abr` 或内置预设（`round-pressure`、`round-fine`、`round-translucent`、`round-wide`），返回 `brush_id`。 |
-| `stroke` | `brush_id`, `points[]`, `opacity?`, `flow?`, `color?`, `layer_id?`, `mode?` | 按压感点序列描边，单条历史命令；`points[].pressure/tilt_x/tilt_y/rotation/tangential_pressure` 输入笔刷动态。 |
+| `stroke` | `brush_id`, `points[]`, `opacity?`, `size?`, `spacing?`, `flow?`, `color?`, `layer_id?`, `mode?` | 按压感点序列描边，单条历史命令；`points[].pressure/tilt_x/tilt_y/rotation/tangential_pressure` 输入笔刷动态。`size`（笔尖直径像素，1..=2000）与 `spacing`（直径比例，0.01..=0.5）仅对本次调用生效，不改已加载笔刷；响应 `brush` 字段回显生效的 `diameter_px` 与 `spacing`。 |
 | `fill` | `color`, `point` \| `selection`, `opacity?`, `tolerance?` | 按落点洪水填充，或按选区几何（矩形/椭圆/套索）整体填充。 |
 | `selection_rectangle` | `x`, `y`, `width`, `height`, `antialias?`, `feather?`, `operation?` | 矩形选区。 |
 | `selection_ellipse` | 同上 | 椭圆选区。 |
@@ -284,7 +290,10 @@ Linux / macOS 仅由 CI 覆盖。
 | `preview` | 点采样显示代理，上限 4096 像素/4,194,304 像素（本工具 8..2048） | 仅供查看；保真与全分辨率以 `export` 为准 |
 | 文档数量 | 上限 `--max-documents`（默认 8） | 超限返回 `RESOURCE_LIMIT` 并提示 `close_document` |
 | 历史 | 每文档内存态；单次 `undo`/`redo` 最多 1000 步 | 关闭文档即丢弃；`undo` 只恢复像素与选区，不恢复笔刷/液化工具状态 |
-| 历史裁剪 | 内核按命令数上限裁剪最旧记录（Qt 默认 100） | 裁剪后边界记为 `truncated`，更早的操作无法回退 |
+| 历史裁剪 | 命令数上限默认 100，可用 `--max-history-commands` 或 `create_document.max_history_commands` 调整（1..=1000000）；字节上限固定 64 MiB（内核 `DocumentOptions` 默认） | 超过任一上限时按最旧优先裁剪，裁剪后边界记为 `truncated`，更早的操作无法回退；`document_info.history` 报告 `max_commands` / `max_bytes` / `disk_bytes` |
+| `size` / `spacing` | 本工具以笔尖直径（像素）与直径比例表述；内核 `Brush` 存的是半径与半径比例 | `size / 2` 写入 `Brush.radius`，`spacing × 2` 写入 `Brush.spacing` 并夹到内核允许的 0.02..=1.0；仅作用于当次 `stroke` |
+| 图层删除 | 内核允许删到 0 层 | 正常返回并在 `warnings` 提示；随后 `add_layer` 即可恢复 |
+| 图层组 | 本 crate 不提供建组工具；组只来自 `open_document` 导入的含组 ORA | `reorder_layer` 的 `into`、`remove_layer` 的 `keep_group_children`、`merge_down` 的组展平均对组生效；`add_layer` 跟随活动层所在父级（活动层为组或组内子层时新层落入该组） |
 | 单帧大小 | stdin 按行读取，未设长度上限 | 需要可信客户端 |
 | 画布上限 | 边长 16384，总像素 134,217,728（导出预算） | `create_document` 前置拒绝 |
 
@@ -325,7 +334,7 @@ $ cargo build
     Finished `dev` profile [unoptimized + debuginfo] target(s)
 
 $ cargo test --locked
-    test result: ok. 17 passed; 0 failed     # 契约测试 tests/tools.rs
+    test result: ok. 21 passed; 0 failed     # 契约测试 tests/tools.rs
     test result: ok. 4 passed; 0 failed      # 单元测试 src/
 
 $ cargo run --example pipeline

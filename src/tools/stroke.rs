@@ -17,14 +17,23 @@ use serde_json::{json, Value};
 const SAMPLE_INTERVAL_NS: u64 = 8_000_000;
 /// Report progress (and poll cancellation) every this many samples.
 const PROGRESS_EVERY: u64 = 64;
+/// Kernel `paint_core::MAX_BRUSH_RADIUS` is 1000, so the diameter ceiling is 2000.
+const MIN_BRUSH_SIZE: f64 = 1.0;
+const MAX_BRUSH_SIZE: f64 = 2000.0;
+/// User-facing spacing is a fraction of the diameter; the kernel's `Brush.spacing`
+/// is a fraction of the radius (0.02..=1.0), i.e. twice this value.
+const MIN_BRUSH_SPACING: f64 = 0.01;
+const MAX_BRUSH_SPACING: f64 = 0.5;
 
 pub fn tool() -> Tool {
     Tool {
         name: "stroke",
         description: "Paint or erase with a loaded brush along a sequence of pressure points, in one \
                       undoable command. Points are document pixels; pressure/tilt/rotation feed the \
-                      brush dynamics exactly as a tablet would. The stroke is rejected atomically: a \
-                      failure leaves the layer untouched.",
+                      brush dynamics exactly as a tablet would. Optional `size` (tip diameter in \
+                      pixels) and `spacing` (fraction of diameter) override the loaded brush for \
+                      this call only. The stroke is rejected atomically: a failure leaves the layer \
+                      untouched.",
         input_schema: schema,
         handler: run,
     }
@@ -62,6 +71,22 @@ fn schema() -> Value {
                 "maximum": 1,
                 "description": "Per-dab opacity override. Defaults to the brush's own opacity."
             },
+            "size": {
+                "type": "number",
+                "minimum": MIN_BRUSH_SIZE,
+                "maximum": MAX_BRUSH_SIZE,
+                "description": "Brush tip diameter in document pixels for this stroke only, overriding \
+                                the loaded brush's diameter (kernel Brush.radius = size / 2, radius \
+                                0.5..=1000). The loaded brush handle keeps its own size."
+            },
+            "spacing": {
+                "type": "number",
+                "minimum": MIN_BRUSH_SPACING,
+                "maximum": MAX_BRUSH_SPACING,
+                "description": "Distance between dab centres as a fraction of the tip diameter for \
+                                this stroke only (0.01..=0.5). The kernel stores spacing relative to \
+                                the radius, so the bridge passes spacing * 2 (0.02..=1.0)."
+            },
             "flow": {
                 "type": "number",
                 "minimum": 0,
@@ -94,6 +119,8 @@ fn run(ctx: &mut Ctx<'_>, args: Args) -> ToolResult<Value> {
         "layer_id",
         "points",
         "opacity",
+        "size",
+        "spacing",
         "flow",
         "color",
         "mode",
@@ -125,6 +152,8 @@ fn run(ctx: &mut Ctx<'_>, args: Args) -> ToolResult<Value> {
     }
     let flow = args.opt_f64("flow", 0.0, 1.0)?.unwrap_or(1.0) as f32;
     let opacity = args.opt_f64("opacity", 0.0, 1.0)?.map(|v| v as f32);
+    let size = args.opt_f64("size", MIN_BRUSH_SIZE, MAX_BRUSH_SIZE)?;
+    let spacing = args.opt_f64("spacing", MIN_BRUSH_SPACING, MAX_BRUSH_SPACING)?;
     let color = match args.raw("color") {
         Some(value) => Some(Color::parse(value, "color")?.pixel()?),
         None => None,
@@ -153,12 +182,26 @@ fn run(ctx: &mut Ctx<'_>, args: Args) -> ToolResult<Value> {
         );
     }
     definition.brush.opacity = (opacity.unwrap_or(brush_default_opacity) * flow).clamp(0.0, 1.0);
+    if let Some(size) = size {
+        // The kernel documents the brush definition as caller-owned for colour,
+        // mode and temporary size; validate against its radius range (0.5..=1000).
+        definition.brush.radius = ((size / 2.0) as f32).clamp(0.5, 1000.0);
+    }
+    if let Some(spacing) = spacing {
+        // Rounding 0.01 * 2 in f32 can land just below the kernel's 0.02 floor;
+        // clamping keeps the value inside `Brush::validate`'s accepted range.
+        definition.brush.spacing = ((spacing as f32) * 2.0).clamp(0.02, 1.0);
+    }
     if let Some(color) = color {
         definition.brush.color = color;
     }
     if erase {
         definition.brush.mode = BrushMode::Erase;
     }
+    let effective = (
+        super::round4(definition.brush.radius * 2.0),
+        super::round4(definition.brush.spacing / 2.0),
+    );
 
     let samples = build_points(points_value, erase)?;
     let total = samples.len() as u64;
@@ -220,6 +263,7 @@ fn run(ctx: &mut Ctx<'_>, args: Args) -> ToolResult<Value> {
         "layer_id": entry.doc.active_layer(),
         "points": points_value.len(),
         "mode": if erase { "erase" } else { "paint" },
+        "brush": { "diameter_px": effective.0, "spacing": effective.1 },
         "changed": changed,
         "revision": entry.doc.revision(),
         "history": { "undo": entry.doc.history_depth().0, "redo": entry.doc.history_depth().1 },

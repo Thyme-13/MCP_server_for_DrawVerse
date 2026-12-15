@@ -11,6 +11,7 @@ pub mod fill;
 pub mod history;
 pub mod info;
 pub mod layer;
+pub mod layer_ops;
 pub mod lifecycle;
 pub mod preview;
 pub mod selection;
@@ -26,6 +27,11 @@ use paint_task::CancellationToken;
 use serde_json::{json, Value};
 use std::path::PathBuf;
 
+/// Upper bound for `max_history_commands`, both the CLI flag and the
+/// `create_document` argument. The kernel's 64 MiB byte budget trims history
+/// independently, so this only stops absurd values from reaching the kernel.
+pub const MAX_HISTORY_COMMANDS: u32 = 1_000_000;
+
 /// Process-wide limits that are not part of any single document.
 pub struct Limits {
     /// Optional sandbox: every export path must stay under this directory.
@@ -34,6 +40,10 @@ pub struct Limits {
     pub max_points: usize,
     /// Simultaneously open documents; each one owns tiles, history and scratch.
     pub max_documents: usize,
+    /// Default undo-command ceiling for documents created or imported by this
+    /// server. `None` keeps the kernel default (`DocumentOptions::default()`
+    /// uses 100).
+    pub history_commands: Option<u32>,
     /// Scratch namespace for paged tiles and history. Defaults to the system
     /// temporary directory, i.e. outside this crate either way.
     pub scratch_dir: Option<PathBuf>,
@@ -47,6 +57,7 @@ impl Default for Limits {
             export_root: None,
             max_points: 100_000,
             max_documents: crate::documents::DEFAULT_MAX_DOCUMENTS,
+            history_commands: None,
             scratch_dir: None,
             scratch_min_free_bytes: crate::bridge::DEFAULT_SCRATCH_MIN_FREE_BYTES,
         }
@@ -99,6 +110,11 @@ pub fn tools() -> Vec<Tool> {
         info::tool(),
         layer::add_layer_tool(),
         layer::set_blend_tool(),
+        layer_ops::remove_tool(),
+        layer_ops::duplicate_tool(),
+        layer_ops::reorder_tool(),
+        layer_ops::set_tool(),
+        layer_ops::merge_tool(),
         brush::tool(),
         stroke::tool(),
         fill::tool(),
@@ -218,4 +234,33 @@ pub fn check_canvas(width: u32, height: u32, field_prefix: &str) -> ToolResult<(
         .with_details(json!({ "pixels": pixels, "limit": MAX_PIXELS })));
     }
     Ok(())
+}
+
+/// JSON-friendly rounding for f32 values echoed back to clients: `0.3f32` as
+/// `f64` prints `0.30000001192092896`, four decimals keep replies readable.
+pub fn round4(value: f32) -> f64 {
+    (f64::from(value) * 10_000.0).round() / 10_000.0
+}
+
+/// Canonical layer description shared by `document_info` and every layer-editing
+/// tool, so a client can compare replies without field-by-field mapping.
+pub fn layer_summary(layer: &paint_core::Layer) -> Value {
+    let properties = layer.properties();
+    let appearance = layer.appearance();
+    json!({
+        "layer_id": layer.id(),
+        "parent_layer_id": layer.parent_id(),
+        "name": layer.name(),
+        "visible": properties.visible,
+        "opacity": round4(properties.opacity),
+        "blend_id": crate::blend::id_of(appearance.blend),
+        "blend": crate::blend::name_of(appearance.blend),
+        "fill": round4(appearance.fill),
+        "clipped": layer.is_clipped(),
+        "mask": layer.is_mask(),
+        "group": layer.is_group(),
+        "mask_linked": layer.mask_linked(),
+        "tiles": layer.retained_tile_count(),
+        "offset": { "x": appearance.offset_x, "y": appearance.offset_y },
+    })
 }

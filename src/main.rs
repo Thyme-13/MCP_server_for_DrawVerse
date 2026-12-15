@@ -19,6 +19,8 @@ OPTIONS:
     --export-root <DIR>   Sandbox every exported file under DIR (created if missing)
     --max-points <N>      Maximum points accepted per stroke call (default 100000)
     --max-documents <N>   Maximum simultaneously open documents (default 8)
+    --max-history-commands <N>
+                          Undo commands kept per document, 1..=1000000 (default 100, kernel default)
     --scratch-dir <DIR>   Scratch namespace for paged tiles/history (default: system temp)
     --scratch-min-free-mb <N>
                           Refuse new scratch pages below N MiB free (default 512)
@@ -64,6 +66,21 @@ fn main() -> ExitCode {
                 Some(value) if value > 0 => limits.max_documents = value,
                 _ => {
                     eprintln!("--max-documents needs a positive integer");
+                    return ExitCode::FAILURE;
+                }
+            },
+            "--max-history-commands" => match args
+                .next()
+                .and_then(|v| v.parse::<u32>().ok())
+                .filter(|value| {
+                    (1..=mcp_server_for_drawverse::tools::MAX_HISTORY_COMMANDS).contains(value)
+                }) {
+                Some(value) => limits.history_commands = Some(value),
+                None => {
+                    eprintln!(
+                        "--max-history-commands needs an integer in 1..={}",
+                        mcp_server_for_drawverse::tools::MAX_HISTORY_COMMANDS
+                    );
                     return ExitCode::FAILURE;
                 }
             },
