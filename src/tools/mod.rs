@@ -115,11 +115,14 @@ pub fn tools() -> Vec<Tool> {
         layer_ops::reorder_tool(),
         layer_ops::set_tool(),
         layer_ops::merge_tool(),
+        layer_ops::add_mask_tool(),
+        layer_ops::set_mask_linked_tool(),
         brush::tool(),
         stroke::tool(),
         fill::tool(),
         history::undo_tool(),
         history::redo_tool(),
+        history::select_tool(),
         selection::rectangle_tool(),
         selection::ellipse_tool(),
         selection::lasso_tool(),
@@ -128,6 +131,7 @@ pub fn tools() -> Vec<Tool> {
         transform::transform_tool(),
         transform::liquify_tool(),
         preview::tool(),
+        preview::layer_tool(),
         export::tool(),
     ]
 }

@@ -32,7 +32,9 @@ pub fn tool() -> Tool {
                       undoable command. Points are document pixels; pressure/tilt/rotation feed the \
                       brush dynamics exactly as a tablet would. Optional `size` (tip diameter in \
                       pixels) and `spacing` (fraction of diameter) override the loaded brush for \
-                      this call only. The stroke is rejected atomically: a failure leaves the layer \
+                      this call only. When `layer_id` names a mask layer (or the active layer is a \
+                      mask) the stroke paints the mask, where dark ink hides and white or unpainted \
+                      areas reveal. The stroke is rejected atomically: a failure leaves the layer \
                       untouched.",
         input_schema: schema,
         handler: run,
@@ -45,7 +47,10 @@ fn schema() -> Value {
         "properties": {
             "document_id": document_id_schema(),
             "brush_id": { "type": "string", "minLength": 1, "description": "Handle from load_brush." },
-            "layer_id": layer_id_schema("Target pixel layer. Defaults to the active layer."),
+            "layer_id": layer_id_schema(
+                "Target pixel layer or mask layer (a mask_layer_id paints the mask). Defaults to \
+                 the active layer.",
+            ),
             "points": {
                 "type": "array",
                 "minItems": 1,

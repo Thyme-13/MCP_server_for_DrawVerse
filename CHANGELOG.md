@@ -25,6 +25,23 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   `duplicate_layer`, `reorder_layer` (`above` / `below` / `into` a group /
   `top`, mapped to `drop_layers`), `set_layer` (rename, visibility, opacity)
   and `merge_down` (raster into its lower sibling, or flatten a group).
+- Mask editing: `add_mask` creates an empty mask on a layer (kernel `add_mask`),
+  makes it the active layer and returns `mask_layer_id`; `stroke` with that
+  `layer_id` (or with the mask active) paints the mask, where dark ink hides and
+  white / unpainted pixels reveal. `set_mask_linked` toggles the mask link flag
+  on the mask layer id. One mask per layer, masks cannot own masks, and both
+  checks carry the existing mask id in `details`.
+- `select_history` jumps to any retained history position in one call (kernel
+  `select_history`): `depth` counts from the oldest retained state, current
+  depth is `history.undo`, and values above it replay redo. The reply reports
+  `changed`, `previous_depth`, `moved` and the traversed `actions` in the same
+  order as stepping undo/redo; out-of-range depth returns `INVALID_ARGUMENT`
+  with the reachable range.
+- `layer_preview` renders one layer on its own through `Document::layer_preview`:
+  raw content at normal blend, full fill and no clipping; masks turn into an
+  opaque greyscale thumbnail and groups compose their descendants. It reports
+  `layer_kind` (`raster` / `mask` / `group` / `image`) with the same proxy
+  fields and `image` block as `preview`.
 - `--max-frame-bytes <N>` (default 64 MiB, minimum 256): the stdin reader reads
   frames through a bounded buffer, drains an oversized line without holding it
   and answers `-32600`; a non-UTF-8 frame answers `-32700`. Neither closes the
@@ -76,6 +93,11 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Changed
 
+- `preview` and `layer_preview` share one render path (proxy sizing, point
+  sampling, premultiplied-alpha straightening, PNG encoding); `preview` output
+  is unchanged.
+- `stroke`'s `layer_id` accepts a mask layer id and its description documents
+  mask painting; the tool count is 29.
 - `install.py` locates the binary through one helper that honours
   `CARGO_TARGET_DIR` (a relative value resolves against the crate root), so
   `--no-build` works in CI layouts as well as with the default `.cache` target.

@@ -68,6 +68,31 @@ pub fn merge_tool() -> Tool {
     }
 }
 
+pub fn add_mask_tool() -> Tool {
+    Tool {
+        name: "add_mask",
+        description: "Create an empty layer mask on a layer (kernel add_mask). The mask starts \
+                      empty, i.e. it hides nothing; paint on the mask layer (stroke with \
+                      layer_id = mask_layer_id, or without layer_id while it is active) to hide \
+                      pixels: dark ink hides, white or unpainted pixels reveal. The new mask \
+                      becomes the active layer. One undo step.",
+        input_schema: add_mask_schema,
+        handler: add_mask,
+    }
+}
+
+pub fn set_mask_linked_tool() -> Tool {
+    Tool {
+        name: "set_mask_linked",
+        description:
+            "Link or unlink a mask to its owning layer (kernel set_mask_linked). A linked \
+                      mask follows the layer's position and transform; the mask keeps its own id \
+                      in both states.",
+        input_schema: set_mask_linked_schema,
+        handler: set_mask_linked,
+    }
+}
+
 // --- schemas ---------------------------------------------------------------
 
 fn remove_schema() -> Value {
@@ -161,6 +186,39 @@ fn merge_schema() -> Value {
             "layer_id": layer_id_schema("Upper raster layer to merge down, or a group to flatten.")
         },
         "required": ["document_id", "layer_id"],
+        "additionalProperties": false
+    })
+}
+
+fn add_mask_schema() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "document_id": document_id_schema(),
+            "layer_id": layer_id_schema("Layer that should own the new mask. It must not be a mask \
+                                         and must not have a mask yet.")
+        },
+        "required": ["document_id", "layer_id"],
+        "additionalProperties": false
+    })
+}
+
+fn set_mask_linked_schema() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "document_id": document_id_schema(),
+            "mask_layer_id": {
+                "type": "integer",
+                "minimum": 1,
+                "description": "Mask layer id (returned as mask_layer_id by add_mask / add_layer)."
+            },
+            "linked": {
+                "type": "boolean",
+                "description": "true to link the mask to its owning layer, false to unlink it."
+            }
+        },
+        "required": ["document_id", "mask_layer_id", "linked"],
         "additionalProperties": false
     })
 }
@@ -475,6 +533,77 @@ fn merge_down(ctx: &mut Ctx<'_>, args: Args) -> ToolResult<Value> {
         "parent_layer_id": merged.parent_id(),
         "layer": layer_summary(merged),
         "active_layer_id": entry.doc.active_layer(),
+        "revision": entry.doc.revision(),
+        "history": history_json(&entry.doc),
+    }))
+}
+
+fn add_mask(ctx: &mut Ctx<'_>, args: Args) -> ToolResult<Value> {
+    args.deny_unknown(&["document_id", "layer_id"])?;
+    let document_id = args.str("document_id")?.to_owned();
+    let layer_id = args.u64("layer_id")?;
+
+    let entry = ctx.doc_mut(&document_id)?;
+    let owner = require_layer(&entry.doc, layer_id, "layer_id")?;
+    if owner.is_mask() {
+        return Err(ToolError::invalid(
+            "layer_id",
+            "a mask cannot own another mask; pass the owning layer id",
+        ));
+    }
+    if let Some(existing) = entry.doc.mask_for(layer_id) {
+        let mask_layer_id = existing.id();
+        return Err(ToolError::invalid(
+            "layer_id",
+            format!("layer {layer_id} already has mask layer {mask_layer_id}"),
+        )
+        .with_details(json!({ "mask_layer_id": mask_layer_id })));
+    }
+
+    let mask_id = entry.doc.add_mask(layer_id)?;
+    let mask = entry.doc.layer(mask_id).expect("mask just added");
+    Ok(json!({
+        "ok": true,
+        "document_id": document_id,
+        "layer_id": layer_id,
+        "mask_layer_id": mask_id,
+        "mask": layer_summary(mask),
+        "active_layer_id": entry.doc.active_layer(),
+        "warnings": ["the new mask is now the active layer: a stroke without layer_id paints the \
+                      mask, pass layer_id to paint a pixel layer again"],
+        "revision": entry.doc.revision(),
+        "history": history_json(&entry.doc),
+    }))
+}
+
+fn set_mask_linked(ctx: &mut Ctx<'_>, args: Args) -> ToolResult<Value> {
+    args.deny_unknown(&["document_id", "mask_layer_id", "linked"])?;
+    let document_id = args.str("document_id")?.to_owned();
+    let mask_layer_id = args.u64("mask_layer_id")?;
+    let linked = args.bool("linked")?;
+
+    let entry = ctx.doc_mut(&document_id)?;
+    let mask = require_layer(&entry.doc, mask_layer_id, "mask_layer_id")?;
+    if !mask.is_mask() {
+        return Err(ToolError::invalid(
+            "mask_layer_id",
+            format!(
+                "layer {mask_layer_id} is not a mask; pass the mask layer id (add_mask / add_layer \
+                 return it as mask_layer_id)"
+            ),
+        ));
+    }
+    let before = mask.mask_linked();
+    entry.doc.set_mask_linked(mask_layer_id, linked)?;
+    let updated = entry.doc.layer(mask_layer_id).expect("mask still exists");
+    Ok(json!({
+        "ok": true,
+        "document_id": document_id,
+        "mask_layer_id": mask_layer_id,
+        "layer_id": updated.parent_id(),
+        "linked": updated.mask_linked(),
+        "changed": before != updated.mask_linked(),
+        "mask": layer_summary(updated),
         "revision": entry.doc.revision(),
         "history": history_json(&entry.doc),
     }))

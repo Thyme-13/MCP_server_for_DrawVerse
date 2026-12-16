@@ -45,6 +45,19 @@ pub fn redo_tool() -> Tool {
     }
 }
 
+pub fn select_tool() -> Tool {
+    Tool {
+        name: "select_history",
+        description: "Jump straight to any retained history position in one command (kernel \
+                      select_history), whether that means undoing or redoing. `depth` is counted \
+                      from the oldest retained state: 0 is that state, the current undo count is \
+                      the present, higher values replay redo. Intermediate states are not \
+                      published; the result is identical to stepping with undo/redo.",
+        input_schema: select_schema,
+        handler: select_history,
+    }
+}
+
 fn schema() -> Value {
     json!({
         "type": "object",
@@ -59,6 +72,24 @@ fn schema() -> Value {
             }
         },
         "required": ["document_id"],
+        "additionalProperties": false
+    })
+}
+
+fn select_schema() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "document_id": document_id_schema(),
+            "depth": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "Target position from the oldest retained state: 0 = oldest state, \
+                                document_info.history.undo = present, above that replays redo. Must \
+                                not exceed undo + redo."
+            }
+        },
+        "required": ["document_id", "depth"],
         "additionalProperties": false
     })
 }
@@ -142,6 +173,70 @@ fn run(ctx: &mut Ctx<'_>, args: Args, direction: Direction) -> ToolResult<Value>
         "history": {
             "undo": undo_depth,
             "redo": redo_depth,
+            "bytes": entry.doc.history_bytes(),
+        },
+        "revision": entry.doc.revision(),
+        "persisted": false,
+    }))
+}
+
+fn select_history(ctx: &mut Ctx<'_>, args: Args) -> ToolResult<Value> {
+    args.deny_unknown(&["document_id", "depth"])?;
+    let document_id = args.str("document_id")?.to_owned();
+    let depth = args.u64("depth")?;
+    ctx.checkpoint("select_history was cancelled before moving")?;
+
+    let entry = ctx.doc_mut(&document_id)?;
+    let (undo, redo) = entry.doc.history_depth();
+    let max = undo + redo;
+    if depth > max as u64 {
+        return Err(ToolError::invalid(
+            "depth",
+            format!(
+                "depth {depth} is outside the reachable history 0..={max} (current depth {undo}, \
+                 redo available {redo})"
+            ),
+        )
+        .with_details(json!({ "current": undo, "max": max })));
+    }
+    let target = depth as usize;
+
+    // Labels come from a metadata snapshot taken before the jump: the layout is
+    // [boundary, oldest..newest undo, next-redo..oldest redo], so a backward
+    // jump walks `target+1..=undo` downwards (newest first) and a forward jump
+    // walks `undo+1..=target` upwards, exactly matching undo/redo step order.
+    let actions = entry.doc.history_actions();
+    let mut moved: Vec<Value> = Vec::new();
+    if target < undo {
+        for index in (target + 1..=undo).rev() {
+            if let Some(action) = actions.get(index) {
+                moved.push(json!({ "kind": *action as u32, "action": name_of(*action) }));
+            }
+        }
+    } else if target > undo {
+        for index in undo + 1..=target {
+            if let Some(action) = actions.get(index) {
+                moved.push(json!({ "kind": *action as u32, "action": name_of(*action) }));
+            }
+        }
+    }
+
+    let changed = entry.doc.select_history(target)?;
+    let (undo_after, redo_after) = entry.doc.history_depth();
+    Ok(json!({
+        "ok": true,
+        "document_id": document_id,
+        "direction": if target <= undo { "undo" } else { "redo" },
+        "previous_depth": undo,
+        "depth": target,
+        "changed": changed,
+        "moved": moved.len(),
+        "actions": moved,
+        "can_undo": undo_after > 0,
+        "can_redo": redo_after > 0,
+        "history": {
+            "undo": undo_after,
+            "redo": redo_after,
             "bytes": entry.doc.history_bytes(),
         },
         "revision": entry.doc.revision(),

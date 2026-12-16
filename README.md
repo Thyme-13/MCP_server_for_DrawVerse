@@ -84,7 +84,7 @@ python install.py --no-build         # 复用已有产物，只做定位与验�
 
 ```bash
 cargo build
-cargo test                    # 21 个工具契约测试 + 4 个协议测试 + 7 个单元测试
+cargo test                    # 24 个工具契约测试 + 4 个协议测试 + 7 个单元测试
 cargo run --example pipeline  # 端到端：create → brush → stroke → export，并解码校验像素
 cargo run -- --self-check     # 不接客户端的一次性自检（含 preview），输出 JSON
 cargo run --                  # 启动 stdio MCP Server，等待 JSON-RPC
@@ -161,7 +161,7 @@ Windows 有本地实测记录，Linux / macOS 仅由 CI 覆盖。
 
 - `command` 必须是可执行文件的绝对路径，且不要经 shell 包装：stdout 承载协议帧。
 - 路径分隔符用 `/` 即可，Windows 同样接受。
-- 修改配置后重启 Claude Desktop。连接成功后工具列表应包含 25 个工具。
+- 修改配置后重启 Claude Desktop。连接成功后工具列表应包含 29 个工具。
 - 排障时添加 `--verbose`，诊断输出走 stderr，不影响协议。
 
 ### 其他 stdio MCP 客户端
@@ -204,8 +204,10 @@ Windows 有本地实测记录，Linux / macOS 仅由 CI 覆盖。
 | `reorder_layer` | `layer_id`, `position`, `target_layer_id?` | 调整栈内位置（内核 `drop_layers`）：`above` / `below` / `into`（目标须为组）/ `top`（根栈顶，不允许 target）。不改像素与活动层。 |
 | `set_layer` | `layer_id`, `name?`, `visible?`, `opacity?` | 至少传一项；改名走 `rename_layer`，可见性与不透明度走 `set_layer_properties`（先属性后改名，锁定图层失败时不留下半改状态）。 |
 | `merge_down` | `layer_id` | 栅格层与同组正下方图层合并，或把组展平为单层（内核 `merge_layers`）；新层沿用上层名称并成为活动层。下方无同级图层时返回 `INVALID_ARGUMENT`。 |
+| `add_mask` | `layer_id` | 为图层创建空蒙版（内核 `add_mask`），返回 `mask_layer_id` 并把新蒙版设为活动层；空蒙版不隐藏任何像素。已有蒙版、目标是蒙版或图层不存在时拒绝。单条历史命令。 |
+| `set_mask_linked` | `mask_layer_id`, `linked` | 绑定或解绑蒙版与属主图层（内核 `set_mask_linked`）；`mask_layer_id` 必须是蒙版 id，否则 `INVALID_ARGUMENT`。 |
 | `load_brush` | `path` \| `preset` | 加载 `.vbr` / `.abr` 或内置预设（`round-pressure`、`round-fine`、`round-translucent`、`round-wide`），返回 `brush_id`。 |
-| `stroke` | `brush_id`, `points[]`, `opacity?`, `size?`, `spacing?`, `flow?`, `color?`, `layer_id?`, `mode?` | 按压感点序列描边，单条历史命令；`points[].pressure/tilt_x/tilt_y/rotation/tangential_pressure` 输入笔刷动态。`size`（笔尖直径像素，1..=2000）与 `spacing`（直径比例，0.01..=0.5）仅对本次调用生效，不改已加载笔刷；响应 `brush` 字段回显生效的 `diameter_px` 与 `spacing`。 |
+| `stroke` | `brush_id`, `points[]`, `opacity?`, `size?`, `spacing?`, `flow?`, `color?`, `layer_id?`, `mode?` | 按压感点序列描边，单条历史命令；`points[].pressure/tilt_x/tilt_y/rotation/tangential_pressure` 输入笔刷动态。`size`（笔尖直径像素，1..=2000）与 `spacing`（直径比例，0.01..=0.5）仅对本次调用生效，不改已加载笔刷；响应 `brush` 字段回显生效的 `diameter_px` 与 `spacing`。`layer_id` 传蒙版 id（或活动层本身是蒙版）时绘制蒙版：深色隐藏、白色或未绘区域显示。 |
 | `fill` | `color`, `point` \| `selection`, `opacity?`, `tolerance?` | 按落点洪水填充，或按选区几何（矩形/椭圆/套索）整体填充。 |
 | `selection_rectangle` | `x`, `y`, `width`, `height`, `antialias?`, `feather?`, `operation?` | 矩形选区。 |
 | `selection_ellipse` | 同上 | 椭圆选区。 |
@@ -215,8 +217,10 @@ Windows 有本地实测记录，Linux / macOS 仅由 CI 覆盖。
 | `transform` | `matrix{a,b,c,d,e,f}`, `layer_id?`, `interpolation?` | 2×3 仿射：`x' = a·x + b·y + c`，`y' = d·x + e·y + f`，作用于图层当前四边形。 |
 | `liquify` | `tool`(push/bloat/twirl/reconstruct), `center`, `displacement?`, `radius?`, `strength?`, `density?`, `speed?` | 单个液化 dab。 |
 | `preview` | `document_id`, `max_width?`, `max_height?`(8..2048) | 渲染缩放后的画布快照，作为 MCP `image` 内容块返回 PNG；只读、不放大，仅用于查看，不是导出。 |
+| `layer_preview` | `layer_id`, `max_width?`, `max_height?`(8..2048) | 单独渲染一个图层的原始内容（普通混合、fill=1、无剪贴）：透明背景上只有该图层自身像素；蒙版渲染为不透明灰度缩略图（深 = 隐藏）；组仍合成其子树。返回 `layer_kind`（raster/mask/group/image）与同 `preview` 的代理字段。 |
 | `undo` | `document_id`, `steps?`(1..1000) | 按历史倒序回退已提交操作；历史耗尽时提前停止并返回 `exhausted: true`，不报错。 |
 | `redo` | `document_id`, `steps?`(1..1000) | 按顺序重放被撤销的操作；撤销后产生新编辑会丢弃 redo 栈。 |
+| `select_history` | `document_id`, `depth` | 一步跳到任意保留的历史位置（内核 `select_history`）：`depth` 从最旧保留状态起算，`0` 为最旧、当前 `history.undo` 为现在、更大值向前重做；上限 `undo + redo`。返回 `changed`、`previous_depth`、`depth`、`moved` 与 `actions`（顺序同逐步 undo/redo）。 |
 | `export` | `format`(png/jpeg/webp/ora), `path`, `quality?`, `background?`, `max_attempts?` | 唯一持久化操作：原子写、容器签名校验、瞬时错误重试。 |
 | `document_info` | `document_id` | 只读状态：尺寸、图层栈、混合模式、选区、历史深度、内核 ABI、文档计数。 |
 
@@ -289,13 +293,15 @@ Windows 有本地实测记录，Linux / macOS 仅由 CI 覆盖。
 | 并发 | 工具在独立执行线程上串行运行；协议线程保持响应 | 工具执行期间 `ping` / `tools/list` 仍即时应答，后续 `tools/call` 排队 |
 | 取消 | 协作式，只在工具的安全点生效 | `notifications/cancelled` 后：`stroke` 回滚未提交笔划；`export` 在提交点前取消则不落盘；`bucket_fill`、`liquify`、`transform`、选区等单次内核调用不可中断 |
 | 进度 | 需请求带 `_meta.progressToken` | 发出 `notifications/progress`，同一请求节流 100 ms；`stroke` 每 64 个采样点、`undo`/`redo` 每步、`export` 三个阶段、`preview` 开始与完成 |
-| `preview` | 点采样显示代理，上限 4096 像素/4,194,304 像素（本工具 8..2048） | 仅供查看；保真与全分辨率以 `export` 为准 |
+| `preview` / `layer_preview` | 点采样显示代理，上限 4096 像素/4,194,304 像素（本工具 8..2048 像素） | 仅供查看；保真与全分辨率以 `export` 为准；`layer_preview` 只发布单层原始内容（普通混合、fill=1、无剪贴），蒙版为不透明灰度缩略图 |
 | 文档数量 | 上限 `--max-documents`（默认 8） | 超限返回 `RESOURCE_LIMIT` 并提示 `close_document` |
 | 历史 | 每文档内存态；单次 `undo`/`redo` 最多 1000 步 | 关闭文档即丢弃；`undo` 只恢复像素与选区，不恢复笔刷/液化工具状态 |
 | 历史裁剪 | 命令数上限默认 100，可用 `--max-history-commands` 或 `create_document.max_history_commands` 调整（1..=1000000）；字节上限固定 64 MiB（内核 `DocumentOptions` 默认） | 超过任一上限时按最旧优先裁剪，裁剪后边界记为 `truncated`，更早的操作无法回退；`document_info.history` 报告 `max_commands` / `max_bytes` / `disk_bytes` |
+| 历史跳转 | `select_history.depth` 以最旧保留状态为 0、当前为 `history.undo`、上界 `undo + redo` | 与逐步 undo/redo 结果一致，只发布最终状态；当前深度为无操作（`changed: false`，不增 revision）；越界返回 `INVALID_ARGUMENT`（field `depth`） |
 | `size` / `spacing` | 本工具以笔尖直径（像素）与直径比例表述；内核 `Brush` 存的是半径与半径比例 | `size / 2` 写入 `Brush.radius`，`spacing × 2` 写入 `Brush.spacing` 并夹到内核允许的 0.02..=1.0；仅作用于当次 `stroke` |
 | 图层删除 | 内核允许删到 0 层 | 正常返回并在 `warnings` 提示；随后 `add_layer` 即可恢复 |
 | 图层组 | 本 crate 不提供建组工具；组只来自 `open_document` 导入的含组 ORA | `reorder_layer` 的 `into`、`remove_layer` 的 `keep_group_children`、`merge_down` 的组展平均对组生效；`add_layer` 跟随活动层所在父级（活动层为组或组内子层时新层落入该组） |
+| 蒙版 | 新建蒙版为空，不隐藏任何像素；`stroke` 作用在蒙版上时深色隐藏、白色或未绘区域显示 | `add_mask` 后活动层变为新蒙版（不传 `layer_id` 的 `stroke` 会绘制蒙版）；要回到绘制像素层，`stroke` 传像素层 id 或 `add_layer`；删除属主时蒙版随之删除 |
 | 单帧大小 | 单帧上限 `--max-frame-bytes`（默认 64 MiB，最小 256 字节） | 超限的整帧边读边丢、不缓存，回复 `-32600` 后继续读下一帧；非 UTF-8 帧回复 `-32700`，同样不退出 |
 | 画布上限 | 边长 16384，总像素 134,217,728（导出预算） | `create_document` 前置拒绝 |
 
@@ -339,7 +345,7 @@ $ cargo build
 $ cargo test --locked
     test result: ok. 7 passed; 0 failed      # 单元测试 src/
     test result: ok. 4 passed; 0 failed      # 协议测试 tests/protocol.rs
-    test result: ok. 21 passed; 0 failed     # 工具契约测试 tests/tools.rs
+    test result: ok. 24 passed; 0 failed     # 工具契约测试 tests/tools.rs
 
 $ cargo run --example pipeline
     png: ../out/pipeline.png, 24046 bytes, 512x512, non_white_pixels: 30359

@@ -38,6 +38,8 @@ fn every_tool_is_registered_with_a_schema() {
         "reorder_layer",
         "set_layer",
         "merge_down",
+        "add_mask",
+        "set_mask_linked",
         "load_brush",
         "stroke",
         "fill",
@@ -48,8 +50,10 @@ fn every_tool_is_registered_with_a_schema() {
         "transform",
         "liquify",
         "preview",
+        "layer_preview",
         "undo",
         "redo",
+        "select_history",
         "export",
     ] {
         assert!(names.contains(&expected), "missing tool {expected}");
@@ -1695,4 +1699,416 @@ fn imported_groups_accept_reorder_into_keep_children_and_flatten() {
     assert_eq!(undone["applied"], 1);
     assert_eq!(layer_ids(&mut bridge, &id2).len(), 3);
     assert!(layer_ids(&mut bridge, &id2).contains(&group2));
+}
+
+fn base64_decode(text: &str) -> Vec<u8> {
+    let mut out = Vec::new();
+    let mut buffer = 0u32;
+    let mut bits = 0u32;
+    for byte in text.bytes() {
+        let value = match byte {
+            b'A'..=b'Z' => byte - b'A',
+            b'a'..=b'z' => byte - b'a' + 26,
+            b'0'..=b'9' => byte - b'0' + 52,
+            b'+' => 62,
+            b'/' => 63,
+            b'=' | b'\n' | b'\r' => continue,
+            other => panic!("unexpected base64 byte {other}"),
+        };
+        buffer = (buffer << 6) | u32::from(value);
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push((buffer >> bits) as u8);
+        }
+    }
+    out
+}
+
+#[test]
+fn mask_can_be_added_painted_and_linked() {
+    let mut bridge = bridge();
+    let dir = tempfile::tempdir().expect("temp dir");
+    let doc = ok(
+        &mut bridge,
+        "create_document",
+        json!({ "width": 128, "height": 128 }),
+    );
+    let id = doc["document_id"].as_str().unwrap().to_owned();
+    let layer = ok(
+        &mut bridge,
+        "add_layer",
+        json!({ "document_id": id, "name": "ink" }),
+    );
+    let layer_id = layer["layer_id"].as_u64().unwrap();
+    let brush = ok(&mut bridge, "load_brush", json!({ "preset": "round-wide" }));
+    let brush_id = brush["brush_id"].as_str().unwrap().to_owned();
+    let line = json!([
+        { "x": 10.0, "y": 64.0, "pressure": 1.0 },
+        { "x": 118.0, "y": 64.0, "pressure": 1.0 }
+    ]);
+    ok(
+        &mut bridge,
+        "stroke",
+        json!({
+            "document_id": id, "brush_id": brush_id, "layer_id": layer_id,
+            "color": "#000000FF", "points": line
+        }),
+    );
+    let before_mask = export_to(&mut bridge, &id, &dir.path().join("before-mask.png"));
+    let (covered_before, _) = png_stats(&before_mask);
+    assert!(covered_before > 0);
+
+    let masked = ok(
+        &mut bridge,
+        "add_mask",
+        json!({ "document_id": id, "layer_id": layer_id }),
+    );
+    let mask_id = masked["mask_layer_id"].as_u64().unwrap();
+    assert!(mask_id > layer_id);
+    assert_eq!(
+        masked["active_layer_id"], mask_id,
+        "the new mask becomes the active layer"
+    );
+    assert_eq!(masked["mask"]["mask"], true);
+    assert_eq!(masked["mask"]["parent_layer_id"], layer_id);
+    assert!(masked["warnings"][0]
+        .as_str()
+        .unwrap()
+        .contains("paints the mask"));
+
+    // An empty mask hides nothing.
+    let after_add = export_to(&mut bridge, &id, &dir.path().join("after-add.png"));
+    assert_eq!(
+        after_add, before_mask,
+        "an empty mask must not change the image"
+    );
+
+    // Validation: one mask per layer, never on a mask, layer must exist.
+    let error = err(
+        &mut bridge,
+        "add_mask",
+        json!({ "document_id": id, "layer_id": layer_id }),
+    );
+    assert_eq!(error["code"], "INVALID_ARGUMENT");
+    assert_eq!(error["field"], "layer_id");
+    assert_eq!(error["details"]["mask_layer_id"], mask_id);
+    let error = err(
+        &mut bridge,
+        "add_mask",
+        json!({ "document_id": id, "layer_id": mask_id }),
+    );
+    assert_eq!(error["code"], "INVALID_ARGUMENT");
+    assert_eq!(error["field"], "layer_id");
+    let error = err(
+        &mut bridge,
+        "add_mask",
+        json!({ "document_id": id, "layer_id": 9999 }),
+    );
+    assert_eq!(error["code"], "NOT_FOUND");
+    assert_eq!(error["field"], "layer_id");
+
+    // Paint the mask (active layer, no layer_id): dark ink hides the band.
+    let painted = ok(
+        &mut bridge,
+        "stroke",
+        json!({
+            "document_id": id, "brush_id": brush_id, "color": "#000000FF", "points": line
+        }),
+    );
+    assert_eq!(painted["layer_id"], mask_id);
+    assert_eq!(painted["changed"], true);
+    let masked_png = export_to(&mut bridge, &id, &dir.path().join("masked.png"));
+    let (covered_after, _) = png_stats(&masked_png);
+    assert!(
+        covered_after * 2 < covered_before,
+        "painting the mask must hide the band: {covered_after} vs {covered_before}"
+    );
+
+    // set_mask_linked toggles the link flag on the mask layer id.
+    let unlinked = ok(
+        &mut bridge,
+        "set_mask_linked",
+        json!({ "document_id": id, "mask_layer_id": mask_id, "linked": false }),
+    );
+    assert_eq!(unlinked["linked"], false);
+    assert_eq!(unlinked["changed"], true);
+    assert_eq!(unlinked["layer_id"], layer_id);
+    assert_eq!(unlinked["mask"]["mask_linked"], false);
+    let info = ok(&mut bridge, "document_info", json!({ "document_id": id }));
+    assert_eq!(layer_of(&info, mask_id)["mask_linked"], false);
+    let again = ok(
+        &mut bridge,
+        "set_mask_linked",
+        json!({ "document_id": id, "mask_layer_id": mask_id, "linked": false }),
+    );
+    assert_eq!(again["changed"], false);
+    let error = err(
+        &mut bridge,
+        "set_mask_linked",
+        json!({ "document_id": id, "mask_layer_id": layer_id, "linked": true }),
+    );
+    assert_eq!(error["code"], "INVALID_ARGUMENT");
+    assert_eq!(error["field"], "mask_layer_id");
+    let error = err(
+        &mut bridge,
+        "set_mask_linked",
+        json!({ "document_id": id, "mask_layer_id": mask_id, "linked": "yes" }),
+    );
+    assert_eq!(error["code"], "INVALID_ARGUMENT");
+    assert_eq!(error["field"], "linked");
+    let error = err(
+        &mut bridge,
+        "set_mask_linked",
+        json!({ "document_id": id, "mask_layer_id": 9999, "linked": true }),
+    );
+    assert_eq!(error["code"], "NOT_FOUND");
+    assert_eq!(error["field"], "mask_layer_id");
+}
+
+#[test]
+fn select_history_jumps_between_retained_states() {
+    let mut bridge = bridge();
+    let doc = ok(
+        &mut bridge,
+        "create_document",
+        json!({ "width": 32, "height": 32 }),
+    );
+    let id = doc["document_id"].as_str().unwrap().to_owned();
+    let base = doc["active_layer_id"].as_u64().unwrap();
+    for mode in ["multiply", "screen", "overlay"] {
+        ok(
+            &mut bridge,
+            "set_blend",
+            json!({ "document_id": id, "layer_id": base, "blend": mode }),
+        );
+    }
+    let blend = |bridge: &mut Bridge| -> Value {
+        let info = ok(bridge, "document_info", json!({ "document_id": id }));
+        layer_of(&info, base)["blend"].clone()
+    };
+    assert_eq!(blend(&mut bridge), "overlay");
+    assert_eq!(
+        ok(&mut bridge, "document_info", json!({ "document_id": id }))["history"]["undo"],
+        3
+    );
+
+    // Jump backwards: three undo steps in one call, newest action first.
+    let back = ok(
+        &mut bridge,
+        "select_history",
+        json!({ "document_id": id, "depth": 0 }),
+    );
+    assert_eq!(back["changed"], true);
+    assert_eq!(back["direction"], "undo");
+    assert_eq!(back["previous_depth"], 3);
+    assert_eq!(back["depth"], 0);
+    assert_eq!(back["moved"], 3);
+    assert_eq!(back["actions"].as_array().unwrap().len(), 3);
+    assert_eq!(back["actions"][0]["kind"], 10);
+    assert_eq!(back["history"]["undo"], 0);
+    assert_eq!(back["history"]["redo"], 3);
+    assert_eq!(back["can_undo"], false);
+    assert_eq!(blend(&mut bridge), "normal");
+
+    // Jump forwards into the redo stack, exactly what stepping redo would do.
+    let forward = ok(
+        &mut bridge,
+        "select_history",
+        json!({ "document_id": id, "depth": 2 }),
+    );
+    assert_eq!(forward["changed"], true);
+    assert_eq!(forward["direction"], "redo");
+    assert_eq!(forward["previous_depth"], 0);
+    assert_eq!(forward["moved"], 2);
+    assert_eq!(forward["history"]["undo"], 2);
+    assert_eq!(forward["history"]["redo"], 1);
+    assert_eq!(blend(&mut bridge), "screen");
+
+    // Selecting the current depth is a no-op and does not bump the revision.
+    let revision =
+        ok(&mut bridge, "document_info", json!({ "document_id": id }))["revision"].clone();
+    let same = ok(
+        &mut bridge,
+        "select_history",
+        json!({ "document_id": id, "depth": 2 }),
+    );
+    assert_eq!(same["changed"], false);
+    assert_eq!(same["moved"], 0);
+    assert_eq!(same["revision"], revision);
+
+    // To the newest state and back to the oldest.
+    let newest = ok(
+        &mut bridge,
+        "select_history",
+        json!({ "document_id": id, "depth": 3 }),
+    );
+    assert_eq!(newest["history"]["undo"], 3);
+    assert_eq!(newest["history"]["redo"], 0);
+    assert_eq!(newest["can_redo"], false);
+    assert_eq!(blend(&mut bridge), "overlay");
+    let oldest = ok(
+        &mut bridge,
+        "select_history",
+        json!({ "document_id": id, "depth": 0 }),
+    );
+    assert_eq!(oldest["history"]["undo"], 0);
+    assert_eq!(blend(&mut bridge), "normal");
+
+    for depth in [-1, 4] {
+        let error = err(
+            &mut bridge,
+            "select_history",
+            json!({ "document_id": id, "depth": depth }),
+        );
+        assert_eq!(error["code"], "INVALID_ARGUMENT");
+        assert_eq!(error["field"], "depth");
+    }
+    let error = err(
+        &mut bridge,
+        "select_history",
+        json!({ "document_id": id, "depth": 0, "steps": 1 }),
+    );
+    assert_eq!(error["code"], "INVALID_ARGUMENT");
+    assert_eq!(error["field"], "steps");
+    let error = err(
+        &mut bridge,
+        "select_history",
+        json!({ "document_id": "doc-404", "depth": 0 }),
+    );
+    assert_eq!(error["code"], "NOT_FOUND");
+}
+
+#[test]
+fn layer_preview_renders_one_layer_and_reports_its_kind() {
+    let mut bridge = bridge();
+    let doc = ok(
+        &mut bridge,
+        "create_document",
+        json!({ "width": 160, "height": 80 }),
+    );
+    let id = doc["document_id"].as_str().unwrap().to_owned();
+    let base = doc["active_layer_id"].as_u64().unwrap();
+    let layer = ok(
+        &mut bridge,
+        "add_layer",
+        json!({ "document_id": id, "name": "ink" }),
+    );
+    let layer_id = layer["layer_id"].as_u64().unwrap();
+    let brush = ok(&mut bridge, "load_brush", json!({ "preset": "round-wide" }));
+    let brush_id = brush["brush_id"].as_str().unwrap().to_owned();
+    let line = json!([
+        { "x": 30.0, "y": 40.0, "pressure": 1.0 },
+        { "x": 120.0, "y": 40.0, "pressure": 1.0 }
+    ]);
+    ok(
+        &mut bridge,
+        "stroke",
+        json!({
+            "document_id": id, "brush_id": brush_id, "layer_id": layer_id,
+            "size": 16, "color": "#000000FF", "points": line
+        }),
+    );
+
+    let before = ok(&mut bridge, "document_info", json!({ "document_id": id }))["revision"].clone();
+    let preview = ok(
+        &mut bridge,
+        "layer_preview",
+        json!({ "document_id": id, "layer_id": layer_id, "max_width": 80, "max_height": 80 }),
+    );
+    assert_eq!(preview["ok"], true);
+    assert_eq!(preview["layer_id"], layer_id);
+    assert_eq!(preview["layer_name"], "ink");
+    assert_eq!(preview["layer_kind"], "raster");
+    assert_eq!(preview["width"], 80, "scaled to fit the bound");
+    assert_eq!(preview["height"], 40, "aspect ratio preserved");
+    assert_eq!(preview["source_width"], 160);
+    assert_eq!(preview["mime_type"], "image/png");
+    let data = preview["image"]["data"].as_str().unwrap();
+    assert!(data.starts_with("iVBORw0KGgo"));
+    let visible = preview["non_transparent_pixels"].as_u64().unwrap();
+    assert!(visible > 0, "the stroke must show in the layer preview");
+    assert!(visible < 80 * 40, "background stays transparent: {visible}");
+    // Raw content: black where the stroke is, transparent elsewhere.
+    let decoded = image::load_from_memory(&base64_decode(data))
+        .expect("decode preview png")
+        .to_rgba8();
+    let center = decoded.get_pixel(40, 20).0;
+    let corner = decoded.get_pixel(0, 0).0;
+    assert!(center[3] > 200 && center[0] < 80, "stroke pixel {center:?}");
+    assert_eq!(corner[3], 0, "empty area must be transparent {corner:?}");
+    let after = ok(&mut bridge, "document_info", json!({ "document_id": id }))["revision"].clone();
+    assert_eq!(after, before, "layer_preview must not mutate the document");
+
+    // The opaque base layer fills the whole proxy; the bound never enlarges.
+    let full = ok(
+        &mut bridge,
+        "layer_preview",
+        json!({ "document_id": id, "layer_id": base, "max_width": 2048, "max_height": 2048 }),
+    );
+    assert_eq!(full["width"], 160);
+    assert_eq!(full["height"], 80);
+    assert_eq!(full["scale"], 1.0);
+    assert_eq!(full["non_transparent_pixels"], 160 * 80);
+
+    // A mask renders as an opaque greyscale thumbnail: dark where it hides.
+    let masked = ok(
+        &mut bridge,
+        "add_mask",
+        json!({ "document_id": id, "layer_id": layer_id }),
+    );
+    let mask_id = masked["mask_layer_id"].as_u64().unwrap();
+    ok(
+        &mut bridge,
+        "stroke",
+        json!({
+            "document_id": id, "brush_id": brush_id, "layer_id": mask_id,
+            "size": 16, "color": "#000000FF", "points": line
+        }),
+    );
+    let mask_preview = ok(
+        &mut bridge,
+        "layer_preview",
+        json!({ "document_id": id, "layer_id": mask_id, "max_width": 80, "max_height": 80 }),
+    );
+    assert_eq!(mask_preview["layer_kind"], "mask");
+    assert_eq!(mask_preview["non_transparent_pixels"], 80 * 40);
+    let mask_pixels = image::load_from_memory(&base64_decode(
+        mask_preview["image"]["data"].as_str().unwrap(),
+    ))
+    .expect("decode mask preview png")
+    .to_rgba8();
+    let hidden = mask_pixels.get_pixel(40, 20).0;
+    let shown = mask_pixels.get_pixel(0, 0).0;
+    assert_eq!(hidden[3], 255, "mask thumbnails are opaque");
+    assert!(
+        hidden[0] < 80,
+        "painted mask area must be dark in the thumbnail: {hidden:?}"
+    );
+    assert!(
+        shown[0] > 200,
+        "unpainted mask area must be light in the thumbnail: {shown:?}"
+    );
+
+    let error = err(
+        &mut bridge,
+        "layer_preview",
+        json!({ "document_id": id, "layer_id": 9999 }),
+    );
+    assert_eq!(error["code"], "NOT_FOUND");
+    assert_eq!(error["field"], "layer_id");
+    let error = err(
+        &mut bridge,
+        "layer_preview",
+        json!({ "document_id": id, "layer_id": layer_id, "max_width": 4 }),
+    );
+    assert_eq!(error["code"], "INVALID_ARGUMENT");
+    assert_eq!(error["field"], "max_width");
+    let error = err(
+        &mut bridge,
+        "layer_preview",
+        json!({ "document_id": id, "layer_id": layer_id, "layer": 1 }),
+    );
+    assert_eq!(error["code"], "INVALID_ARGUMENT");
+    assert_eq!(error["field"], "layer");
 }

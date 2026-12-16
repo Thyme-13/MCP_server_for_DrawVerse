@@ -168,7 +168,7 @@ fn initialize_negotiates_the_protocol_and_lists_every_tool() {
 
     let listed = client.request(json!({ "jsonrpc": "2.0", "id": 3, "method": "tools/list" }));
     let tools = listed["result"]["tools"].as_array().expect("tools array");
-    assert_eq!(tools.len(), 25);
+    assert_eq!(tools.len(), 29);
     assert_eq!(listed["result"]["nextCursor"], Value::Null);
 
     // An unsupported version falls back to the newest one this server speaks.
