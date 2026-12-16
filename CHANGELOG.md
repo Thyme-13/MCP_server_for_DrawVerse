@@ -25,6 +25,15 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   `duplicate_layer`, `reorder_layer` (`above` / `below` / `into` a group /
   `top`, mapped to `drop_layers`), `set_layer` (rename, visibility, opacity)
   and `merge_down` (raster into its lower sibling, or flatten a group).
+- `--max-frame-bytes <N>` (default 64 MiB, minimum 256): the stdin reader reads
+  frames through a bounded buffer, drains an oversized line without holding it
+  and answers `-32600`; a non-UTF-8 frame answers `-32700`. Neither closes the
+  transport, so the next frame is served normally.
+- `tests/protocol.rs` drives the compiled binary over stdio: version
+  negotiation and fallback, notification silence, malformed / batch /
+  missing-method / unknown-method error codes, oversized and non-UTF-8 frames,
+  `isError` tool failures and `notifications/progress` with a progress token.
+  `mcp.rs` gained unit tests for the bounded frame reader.
 - `open_document` — import an existing png/jpeg/webp/ora file as a live document
   (ORA keeps its layer stack) so further strokes and exports can build on it.
 - `close_document` — release a document and everything it holds (tiles, undo
@@ -67,6 +76,12 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Changed
 
+- `install.py` locates the binary through one helper that honours
+  `CARGO_TARGET_DIR` (a relative value resolves against the crate root), so
+  `--no-build` works in CI layouts as well as with the default `.cache` target.
+- CI runs `python3 -m py_compile install.py` and `install.py --help`, and on
+  Linux verifies that `install.py --no-build` resolves the binary produced by
+  the build step.
 - `document_info` layer entries are produced by the same `layer_summary`
   helper as the layer tools and now include `parent_layer_id`, `visible` and
   `opacity`; floats echoed to clients are rounded to four decimals.

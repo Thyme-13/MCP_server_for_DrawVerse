@@ -84,7 +84,7 @@ python install.py --no-build         # 复用已有产物，只做定位与验�
 
 ```bash
 cargo build
-cargo test                    # 21 个契约测试 + 4 个单元测试
+cargo test                    # 21 个工具契约测试 + 4 个协议测试 + 7 个单元测试
 cargo run --example pipeline  # 端到端：create → brush → stroke → export，并解码校验像素
 cargo run -- --self-check     # 不接客户端的一次性自检（含 preview），输出 JSON
 cargo run --                  # 启动 stdio MCP Server，等待 JSON-RPC
@@ -103,6 +103,7 @@ cargo run --                  # 启动 stdio MCP Server，等待 JSON-RPC
 | `--max-points <N>` | 单次 `stroke` 的最大点数，默认 100000 |
 | `--max-documents <N>` | 同时打开的文档上限，默认 8；超限返回 `RESOURCE_LIMIT` 并提示 `close_document` |
 | `--max-history-commands <N>` | 每个文档保留的撤销命令数上限，1..=1000000，默认 100（内核默认）；`create_document` 的 `max_history_commands` 可按文档覆盖；字节上限固定 64 MiB |
+| `--max-frame-bytes <N>` | 单条 stdin JSON-RPC 帧的字节上限，默认 67108864（64 MiB），最小 256；超限帧被整帧丢弃并回复 `-32600`，连接继续可用 |
 | `--scratch-dir <DIR>` | 内核暂存命名空间（分页瓦片与溢出历史），默认系统临时目录；不在 crate 目录内 |
 | `--scratch-min-free-mb <N>` | 暂存页要求的最低可用空间，默认 512 MiB |
 | `--verbose` | 将协议与诊断信息写入 stderr（stdout 仅承载协议帧） |
@@ -121,8 +122,9 @@ cargo run --                  # 启动 stdio MCP Server，等待 JSON-RPC
 所以 CI 在 workspace 内建立同级布局：本仓库检出到 `app/`，内核检出到 `DrawVerse/`，cargo 在
 `app/` 下运行。内核默认取自上游 `MoHanFox/DrawVerse`，仓库变量 `DRAWVERSE_REPOSITORY`
 （形如 `owner/repo`）可改为 fork 或镜像；两者都不可用时，任务会在
-“Require the kernel checkout” 步骤以明确错误退出。平台验证情况：Windows 有本地实测记录，
-Linux / macOS 仅由 CI 覆盖。
+“Require the kernel checkout” 步骤以明确错误退出。lint 任务同时校验 `install.py` 的语法与
+`--help`，Linux 测试任务额外运行 `install.py --no-build` 验证其能定位构建产物。平台验证情况：
+Windows 有本地实测记录，Linux / macOS 仅由 CI 覆盖。
 
 `DRAWVERSE_REPOSITORY` 是仓库变量，位置在：仓库页面 → **Settings** → **Secrets and variables**
 → **Actions** → **Variables** 标签页 → **New repository variable**，Name 填
@@ -294,7 +296,7 @@ Linux / macOS 仅由 CI 覆盖。
 | `size` / `spacing` | 本工具以笔尖直径（像素）与直径比例表述；内核 `Brush` 存的是半径与半径比例 | `size / 2` 写入 `Brush.radius`，`spacing × 2` 写入 `Brush.spacing` 并夹到内核允许的 0.02..=1.0；仅作用于当次 `stroke` |
 | 图层删除 | 内核允许删到 0 层 | 正常返回并在 `warnings` 提示；随后 `add_layer` 即可恢复 |
 | 图层组 | 本 crate 不提供建组工具；组只来自 `open_document` 导入的含组 ORA | `reorder_layer` 的 `into`、`remove_layer` 的 `keep_group_children`、`merge_down` 的组展平均对组生效；`add_layer` 跟随活动层所在父级（活动层为组或组内子层时新层落入该组） |
-| 单帧大小 | stdin 按行读取，未设长度上限 | 需要可信客户端 |
+| 单帧大小 | 单帧上限 `--max-frame-bytes`（默认 64 MiB，最小 256 字节） | 超限的整帧边读边丢、不缓存，回复 `-32600` 后继续读下一帧；非 UTF-8 帧回复 `-32700`，同样不退出 |
 | 画布上限 | 边长 16384，总像素 134,217,728（导出预算） | `create_document` 前置拒绝 |
 
 ## 目录结构
@@ -319,7 +321,8 @@ MCP_server_for_DrawVerse/
 │   ├── error.rs                  # 错误码与可重试判定
 │   └── tools/                    # 每个工具一个模块（schema + handler）
 ├── examples/pipeline.rs          # 端到端示例
-├── tests/tools.rs                # 契约测试
+├── tests/tools.rs                # 工具契约测试
+├── tests/protocol.rs             # stdio 协议测试（真实二进制）
 ├── install.py                    # 一键构建与客户端配置（仅标准库）
 ├── config/claude-desktop.json
 └── docs/feasibility.md           # 前置可行性探查记录
@@ -334,8 +337,9 @@ $ cargo build
     Finished `dev` profile [unoptimized + debuginfo] target(s)
 
 $ cargo test --locked
-    test result: ok. 21 passed; 0 failed     # 契约测试 tests/tools.rs
-    test result: ok. 4 passed; 0 failed      # 单元测试 src/
+    test result: ok. 7 passed; 0 failed      # 单元测试 src/
+    test result: ok. 4 passed; 0 failed      # 协议测试 tests/protocol.rs
+    test result: ok. 21 passed; 0 failed     # 工具契约测试 tests/tools.rs
 
 $ cargo run --example pipeline
     png: ../out/pipeline.png, 24046 bytes, 512x512, non_white_pixels: 30359

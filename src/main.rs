@@ -21,6 +21,7 @@ OPTIONS:
     --max-documents <N>   Maximum simultaneously open documents (default 8)
     --max-history-commands <N>
                           Undo commands kept per document, 1..=1000000 (default 100, kernel default)
+    --max-frame-bytes <N> Cap on one stdin JSON-RPC frame in bytes (default 67108864 = 64 MiB)
     --scratch-dir <DIR>   Scratch namespace for paged tiles/history (default: system temp)
     --scratch-min-free-mb <N>
                           Refuse new scratch pages below N MiB free (default 512)
@@ -37,6 +38,7 @@ LICENSE: CC BY-NC-SA 4.0 — non-commercial, local/study use only.
 fn main() -> ExitCode {
     let mut limits = Limits::default();
     let mut verbose = false;
+    let mut max_frame_bytes = mcp_server_for_drawverse::mcp::DEFAULT_MAX_FRAME_BYTES;
 
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
@@ -105,6 +107,20 @@ fn main() -> ExitCode {
                     return ExitCode::FAILURE;
                 }
             },
+            "--max-frame-bytes" => match args
+                .next()
+                .and_then(|v| v.parse::<usize>().ok())
+                .filter(|value| *value >= mcp_server_for_drawverse::mcp::MIN_FRAME_BYTES)
+            {
+                Some(value) => max_frame_bytes = value,
+                None => {
+                    eprintln!(
+                        "--max-frame-bytes needs an integer >= {}",
+                        mcp_server_for_drawverse::mcp::MIN_FRAME_BYTES
+                    );
+                    return ExitCode::FAILURE;
+                }
+            },
             "--verbose" => verbose = true,
             "--self-check" => return self_check(limits),
             "--version" => {
@@ -126,7 +142,7 @@ fn main() -> ExitCode {
         }
     }
 
-    let server = McpServer::new(Bridge::new(limits), verbose);
+    let server = McpServer::new(Bridge::new(limits), verbose).with_max_frame_bytes(max_frame_bytes);
     if let Err(error) = server.run() {
         eprintln!("stdio transport failed: {error}");
         return ExitCode::FAILURE;

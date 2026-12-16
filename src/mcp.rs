@@ -39,10 +39,16 @@ pub const SERVER_VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const PROTOCOL_VERSIONS: [&str; 3] = ["2025-06-18", "2025-03-26", "2024-11-05"];
 /// Minimum gap between two progress notifications for the same request.
 const PROGRESS_INTERVAL: Duration = Duration::from_millis(100);
+/// Default cap on one stdin JSON-RPC frame. A 100k-point `stroke` is a few
+/// megabytes; 64 MiB leaves room for it while bounding a runaway line.
+pub const DEFAULT_MAX_FRAME_BYTES: usize = 64 * 1024 * 1024;
+/// Smallest accepted `--max-frame-bytes`; a `ping` frame is far below this.
+pub const MIN_FRAME_BYTES: usize = 256;
 
 pub struct McpServer {
     bridge: Bridge,
     verbose: bool,
+    max_frame_bytes: usize,
 }
 
 /// Protocol-side state. Kept separate from the bridge so the bridge can move to
@@ -56,9 +62,19 @@ struct Protocol {
 
 /// Everything the transport and the worker exchange.
 enum Inbound {
-    Line(String),
+    Frame(Frame),
     Eof,
     Worker(WorkerEvent),
+}
+
+/// One stdin line as classified by the reader thread, before JSON parsing.
+enum Frame {
+    Text(String),
+    /// The line exceeded the limit and was drained without being buffered.
+    TooLarge {
+        limit: usize,
+    },
+    NotUtf8,
 }
 
 enum WorkerEvent {
@@ -114,11 +130,26 @@ impl ProgressSink for ChannelProgress {
 
 impl McpServer {
     pub fn new(bridge: Bridge, verbose: bool) -> Self {
-        Self { bridge, verbose }
+        Self {
+            bridge,
+            verbose,
+            max_frame_bytes: DEFAULT_MAX_FRAME_BYTES,
+        }
+    }
+
+    /// Upper bound on one stdin frame; values below `MIN_FRAME_BYTES` are
+    /// raised to it so the transport can always carry a small request.
+    pub fn with_max_frame_bytes(mut self, max_frame_bytes: usize) -> Self {
+        self.max_frame_bytes = max_frame_bytes.max(MIN_FRAME_BYTES);
+        self
     }
 
     pub fn run(self) -> io::Result<()> {
-        let McpServer { bridge, verbose } = self;
+        let McpServer {
+            bridge,
+            verbose,
+            max_frame_bytes,
+        } = self;
         let mut protocol = Protocol {
             verbose,
             tools: bridge.list_tools(),
@@ -126,7 +157,7 @@ impl McpServer {
         let (tx, rx) = mpsc::channel::<Inbound>();
         let (job_tx, job_rx) = mpsc::channel::<Job>();
 
-        spawn_reader(tx.clone());
+        spawn_reader(tx.clone(), max_frame_bytes);
 
         let worker_tx = tx.clone();
         let worker_verbose = verbose;
@@ -147,17 +178,37 @@ impl McpServer {
 
         while let Ok(event) = rx.recv() {
             match event {
-                Inbound::Line(line) => {
+                Inbound::Frame(frame) => {
                     if closing {
                         continue;
                     }
-                    let sender = job_tx.as_ref().expect("sender lives until closing");
-                    match protocol.dispatch(&line, sender, &mut pending) {
-                        Action::Nothing => {}
-                        Action::Reply(reply) => write_frame(&mut out, &reply)?,
-                        Action::Exit => {
-                            closing = true;
-                            job_tx = None;
+                    match frame {
+                        Frame::Text(line) => {
+                            let sender = job_tx.as_ref().expect("sender lives until closing");
+                            match protocol.dispatch(&line, sender, &mut pending) {
+                                Action::Nothing => {}
+                                Action::Reply(reply) => write_frame(&mut out, &reply)?,
+                                Action::Exit => {
+                                    closing = true;
+                                    job_tx = None;
+                                }
+                            }
+                        }
+                        Frame::TooLarge { limit } => {
+                            let reply = rpc_error(
+                                Value::Null,
+                                -32600,
+                                &format!("frame exceeds --max-frame-bytes ({limit} bytes)"),
+                            );
+                            write_frame(&mut out, &reply)?;
+                        }
+                        Frame::NotUtf8 => {
+                            let reply = rpc_error(
+                                Value::Null,
+                                -32700,
+                                "parse error: frame is not valid UTF-8",
+                            );
+                            write_frame(&mut out, &reply)?;
                         }
                     }
                 }
@@ -401,19 +452,29 @@ fn dispatch_tool(
     }
 }
 
-fn spawn_reader(tx: Sender<Inbound>) {
+fn spawn_reader(tx: Sender<Inbound>, max_frame_bytes: usize) {
     std::thread::Builder::new()
         .name("drawverse-reader".to_owned())
         .spawn(move || {
             let stdin = io::stdin();
             let mut lock = stdin.lock();
-            let mut line = String::new();
             loop {
-                line.clear();
-                match lock.read_line(&mut line) {
-                    Ok(0) => break,
-                    Ok(_) => {
-                        if tx.send(Inbound::Line(line.clone())).is_err() {
+                match read_frame(&mut lock, max_frame_bytes) {
+                    Ok(ReadOutcome::Eof) => break,
+                    Ok(ReadOutcome::Frame(bytes)) => {
+                        let frame = match String::from_utf8(bytes) {
+                            Ok(text) => Frame::Text(text),
+                            Err(_) => Frame::NotUtf8,
+                        };
+                        if tx.send(Inbound::Frame(frame)).is_err() {
+                            return;
+                        }
+                    }
+                    Ok(ReadOutcome::TooLarge) => {
+                        let frame = Frame::TooLarge {
+                            limit: max_frame_bytes,
+                        };
+                        if tx.send(Inbound::Frame(frame)).is_err() {
                             return;
                         }
                     }
@@ -426,6 +487,60 @@ fn spawn_reader(tx: Sender<Inbound>) {
             let _ = tx.send(Inbound::Eof);
         })
         .expect("stdin reader thread");
+}
+
+enum ReadOutcome {
+    Frame(Vec<u8>),
+    TooLarge,
+    Eof,
+}
+
+/// Read one newline-delimited frame without ever buffering more than `limit`
+/// bytes. Once a line crosses the limit the rest of that line is consumed and
+/// discarded piece by piece, so the next frame still starts at the next line
+/// and the reader never allocates for an oversized one.
+fn read_frame(reader: &mut impl BufRead, limit: usize) -> io::Result<ReadOutcome> {
+    let mut frame: Vec<u8> = Vec::new();
+    let mut oversized = false;
+    let mut saw_any = false;
+    loop {
+        let available = match reader.fill_buf() {
+            Ok(bytes) => bytes,
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            Err(error) => return Err(error),
+        };
+        if available.is_empty() {
+            if !saw_any {
+                return Ok(ReadOutcome::Eof);
+            }
+            return Ok(if oversized {
+                ReadOutcome::TooLarge
+            } else {
+                ReadOutcome::Frame(frame)
+            });
+        }
+        let (chunk_len, finished) = match available.iter().position(|byte| *byte == b'\n') {
+            Some(index) => (index, true),
+            None => (available.len(), false),
+        };
+        saw_any = true;
+        if !oversized {
+            if frame.len() + chunk_len > limit {
+                oversized = true;
+                frame = Vec::new();
+            } else {
+                frame.extend_from_slice(&available[..chunk_len]);
+            }
+        }
+        reader.consume(chunk_len + usize::from(finished));
+        if finished {
+            return Ok(if oversized {
+                ReadOutcome::TooLarge
+            } else {
+                ReadOutcome::Frame(frame)
+            });
+        }
+    }
 }
 
 fn worker_loop(mut bridge: Bridge, jobs: Receiver<Job>, tx: Sender<Inbound>, verbose: bool) {
@@ -524,4 +639,76 @@ fn rpc_error(id: Value, code: i32, message: &str) -> Value {
 /// Stable key for a JSON-RPC id, so a cancellation can find its request.
 fn id_key(id: &Value) -> String {
     serde_json::to_string(id).unwrap_or_else(|_| "null".to_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[derive(Debug, PartialEq)]
+    enum Seen {
+        Frame(String),
+        TooLarge,
+        Eof,
+    }
+
+    fn read_all(input: &[u8], limit: usize) -> Vec<Seen> {
+        let mut reader = input;
+        let mut seen = Vec::new();
+        loop {
+            match read_frame(&mut reader, limit).expect("read frame") {
+                ReadOutcome::Eof => {
+                    seen.push(Seen::Eof);
+                    return seen;
+                }
+                ReadOutcome::TooLarge => seen.push(Seen::TooLarge),
+                ReadOutcome::Frame(bytes) => {
+                    seen.push(Seen::Frame(String::from_utf8(bytes).expect("utf8 frame")))
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn frames_are_split_on_newlines_and_the_last_one_may_lack_one() {
+        assert_eq!(
+            read_all(b"one\ntwo\nthree", 64),
+            vec![
+                Seen::Frame("one".into()),
+                Seen::Frame("two".into()),
+                Seen::Frame("three".into()),
+                Seen::Eof,
+            ]
+        );
+        assert_eq!(read_all(b"", 64), vec![Seen::Eof]);
+        assert_eq!(
+            read_all(b"\n", 64),
+            vec![Seen::Frame(String::new()), Seen::Eof]
+        );
+    }
+
+    #[test]
+    fn a_frame_at_the_limit_is_kept_and_one_byte_more_is_not() {
+        assert_eq!(
+            read_all(b"abc\ndefg\n", 3),
+            vec![Seen::Frame("abc".into()), Seen::TooLarge, Seen::Eof,]
+        );
+    }
+
+    #[test]
+    fn an_oversized_frame_is_drained_without_losing_the_next_one() {
+        let input = b"ab\nabcdefghijkl\nxy\n";
+        assert_eq!(
+            read_all(input, 4),
+            vec![
+                Seen::Frame("ab".into()),
+                Seen::TooLarge,
+                Seen::Frame("xy".into()),
+                Seen::Eof,
+            ]
+        );
+        // An oversized final frame without a trailing newline is still reported
+        // once at EOF instead of being dropped silently.
+        assert_eq!(read_all(b"0123456789", 4), vec![Seen::TooLarge, Seen::Eof]);
+    }
 }

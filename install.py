@@ -125,6 +125,22 @@ def ensure_kernel(parent: Path, repo: str, allow_clone: bool) -> Path:
     return kernel
 
 
+def binary_path(root: Path, release: bool) -> Path:
+    """Where cargo puts the binary.
+
+    An explicit CARGO_TARGET_DIR wins (it overrides .cargo/config.toml, and is
+    how CI builds run); a relative value resolves against the crate root, which
+    is cargo's working directory when this script invokes it.
+    """
+    profile = "release" if release else "debug"
+    override = os.environ.get("CARGO_TARGET_DIR")
+    target = Path(override) if override else root.parent / TARGET_DIR
+    if not target.is_absolute():
+        target = (root / target).resolve()
+    suffix = ".exe" if platform.system() == "Windows" else ""
+    return target / profile / (CRATE_NAME + suffix)
+
+
 def build(root: Path, release: bool) -> Path:
     profile = "release" if release else "debug"
     command = ["cargo", "build", "--locked"]
@@ -133,12 +149,7 @@ def build(root: Path, release: bool) -> Path:
     log("building (%s): %s" % (profile, " ".join(command)))
     run(command, cwd=root)
 
-    override = os.environ.get("CARGO_TARGET_DIR")
-    target = Path(override) if override else root.parent / TARGET_DIR
-    if not target.is_absolute():
-        target = (root / target).resolve()
-    suffix = ".exe" if platform.system() == "Windows" else ""
-    binary = target / profile / (CRATE_NAME + suffix)
+    binary = binary_path(root, release)
     if not binary.is_file():
         fail(
             "build succeeded but no binary at " + str(binary),
@@ -263,10 +274,7 @@ def main(argv=None) -> int:
     ensure_kernel(parent, args.kernel_repo, allow_clone=not args.no_clone)
 
     if args.no_build:
-        suffix = ".exe" if platform.system() == "Windows" else ""
-        profile = "release" if not args.debug else "debug"
-        target = parent / TARGET_DIR
-        binary = target / profile / (CRATE_NAME + suffix)
+        binary = binary_path(root, release=not args.debug)
         if not binary.is_file():
             fail(
                 "--no-build was given but no binary exists at " + str(binary),

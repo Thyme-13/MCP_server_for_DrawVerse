@@ -87,6 +87,15 @@ jobs:
         working-directory: app
         run: test -s ../out/pipeline.png
 
+      # install.py honours CARGO_TARGET_DIR (set to `target` on this job), so
+      # --no-build must find the binary the Build step just produced.
+      - name: install.py resolves the built binary
+        if: runner.os == 'Linux'
+        working-directory: app
+        run: |
+          python3 install.py --no-build --no-clone > ../install-config.json
+          python3 -c "import json, pathlib; config = json.load(open('../install-config.json')); path = pathlib.Path(config['mcpServers']['drawverse']['command']); assert path.is_file(), path; print('install.py resolved', path)"
+
   lint:
     name: fmt + clippy
     runs-on: ubuntu-latest
@@ -125,6 +134,13 @@ jobs:
       - name: clippy
         working-directory: app
         run: cargo clippy --all-targets --locked -- -D warnings
+
+      - name: install.py syntax and help
+        working-directory: app
+        run: |
+          python3 -m py_compile install.py
+          rm -rf __pycache__
+          python3 install.py --help > /dev/null
 
   msrv:
     name: minimum supported Rust (1.88)
