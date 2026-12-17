@@ -59,52 +59,69 @@ pub fn layer_tool() -> Tool {
 }
 
 fn schema() -> Value {
-    json!({
-        "type": "object",
-        "properties": {
-            "document_id": document_id_schema(),
-            "max_width": {
-                "type": "integer",
-                "minimum": 8,
-                "maximum": MAX_EDGE,
-                "default": DEFAULT_EDGE,
-                "description": "Upper bound for the proxy width; the document is never enlarged."
-            },
-            "max_height": {
-                "type": "integer",
-                "minimum": 8,
-                "maximum": MAX_EDGE,
-                "default": DEFAULT_EDGE,
-                "description": "Upper bound for the proxy height; the document is never enlarged."
-            }
-        },
-        "required": ["document_id"],
-        "additionalProperties": false
-    })
+    proxy_schema(document_id_schema(), None)
 }
 
 fn layer_schema() -> Value {
+    proxy_schema(
+        document_id_schema(),
+        Some(layer_id_schema(
+            "Layer, mask or group to render on its own.",
+        )),
+    )
+}
+
+/// Shared input schema body for `preview` and `layer_preview`: sizing, crop
+/// and the coordinate grid overlay.
+fn proxy_schema(document_id: Value, layer_id: Option<Value>) -> Value {
+    let mut properties = json!({
+        "document_id": document_id,
+        "max_width": {
+            "type": "integer",
+            "minimum": 8,
+            "maximum": MAX_EDGE,
+            "default": DEFAULT_EDGE,
+            "description": "Upper bound for the proxy width; nothing is ever enlarged."
+        },
+        "max_height": {
+            "type": "integer",
+            "minimum": 8,
+            "maximum": MAX_EDGE,
+            "default": DEFAULT_EDGE,
+            "description": "Upper bound for the proxy height; nothing is ever enlarged."
+        },
+        "crop": {
+            "type": "object",
+            "properties": {
+                "x": { "type": "number", "minimum": 0 },
+                "y": { "type": "number", "minimum": 0 },
+                "width": { "type": "number", "exclusiveMinimum": 0 },
+                "height": { "type": "number", "exclusiveMinimum": 0 }
+            },
+            "required": ["x", "y", "width", "height"],
+            "additionalProperties": false,
+            "description": "Render only this sub-rectangle of the document (document pixels, must \
+                            lie inside the canvas). The proxy is sized to the crop and never \
+                            enlarged, so a small crop acts as a native-resolution zoom."
+        },
+        "grid": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 16384,
+            "description": "Optional coordinate grid: overlay 1 px magenta lines at multiples of \
+                            this step (document pixels) and list those coordinates in the reply's \
+                            `grid` field, so positions can be read off the proxy."
+        }
+    });
+    let mut required = vec!["document_id"];
+    if let Some(layer) = layer_id {
+        properties["layer_id"] = layer;
+        required.push("layer_id");
+    }
     json!({
         "type": "object",
-        "properties": {
-            "document_id": document_id_schema(),
-            "layer_id": layer_id_schema("Layer, mask or group to render on its own."),
-            "max_width": {
-                "type": "integer",
-                "minimum": 8,
-                "maximum": MAX_EDGE,
-                "default": DEFAULT_EDGE,
-                "description": "Upper bound for the proxy width; the document is never enlarged."
-            },
-            "max_height": {
-                "type": "integer",
-                "minimum": 8,
-                "maximum": MAX_EDGE,
-                "default": DEFAULT_EDGE,
-                "description": "Upper bound for the proxy height; the document is never enlarged."
-            }
-        },
-        "required": ["document_id", "layer_id"],
+        "properties": properties,
+        "required": required,
         "additionalProperties": false
     })
 }
@@ -118,29 +135,127 @@ struct Rendered {
     revision: u64,
     png: Vec<u8>,
     visible: u64,
+    /// Document-space coordinates of the grid lines drawn on the proxy.
+    grid: Option<(Vec<f64>, Vec<f64>)>,
+}
+
+/// Sub-rectangle of the document to render, in document pixels.
+#[derive(Clone, Copy)]
+struct Crop {
+    x: f64,
+    y: f64,
+    width: f64,
+    height: f64,
+}
+
+fn parse_crop(args: &Args, doc_width: u32, doc_height: u32) -> ToolResult<Option<Crop>> {
+    let Some(spec) = args.opt_object("crop")? else {
+        return Ok(None);
+    };
+    spec.deny_unknown(&["x", "y", "width", "height"])?;
+    let max_w = f64::from(doc_width);
+    let max_h = f64::from(doc_height);
+    let x = spec.f64("x", 0.0, max_w)?;
+    let y = spec.f64("y", 0.0, max_h)?;
+    let width = spec.f64("width", 0.0, max_w)?;
+    let height = spec.f64("height", 0.0, max_h)?;
+    if width <= 0.0 || height <= 0.0 {
+        return Err(ToolError::invalid(
+            "crop",
+            "crop width and height must be positive",
+        ));
+    }
+    if x + width > max_w + 1e-6 || y + height > max_h + 1e-6 {
+        return Err(ToolError::invalid(
+            "crop",
+            format!(
+                "crop ({x}, {y}, {width}x{height}) exceeds the {doc_width}x{doc_height} document"
+            ),
+        ));
+    }
+    Ok(Some(Crop {
+        x,
+        y,
+        width,
+        height,
+    }))
+}
+
+fn parse_grid(args: &Args) -> ToolResult<Option<u32>> {
+    if args.has("grid") {
+        Ok(Some(args.u32("grid", 1, crate::tools::MAX_EDGE)?))
+    } else {
+        Ok(None)
+    }
+}
+
+/// Multiples of `step` strictly inside `[origin, origin + extent)`.
+fn grid_coordinates(step: u32, origin: f64, extent: f64) -> Vec<f64> {
+    let mut lines = Vec::new();
+    let step = f64::from(step);
+    let end = origin + extent;
+    let mut value = (origin / step).floor() * step;
+    while value <= origin + 1e-9 {
+        value += step;
+    }
+    while value < end - 1e-9 && lines.len() <= 1024 {
+        lines.push(value);
+        value += step;
+    }
+    lines
+}
+
+fn render_extras(
+    payload: &mut Value,
+    crop: Option<Crop>,
+    grid_step: Option<u32>,
+    rendered: &Rendered,
+) {
+    if let Some(crop) = crop {
+        payload["crop"] = json!({
+            "x": crop.x,
+            "y": crop.y,
+            "width": crop.width,
+            "height": crop.height,
+        });
+    }
+    if let (Some(step), Some((xs, ys))) = (grid_step, &rendered.grid) {
+        payload["grid"] = json!({
+            "step": step,
+            "x": xs,
+            "y": ys,
+            "color": "#FF00FF",
+            "opacity": 0.55,
+            "note": "grid lines are an overlay only; neither the document nor non_transparent_pixels include them",
+        });
+    }
 }
 
 fn run(ctx: &mut Ctx<'_>, args: Args) -> ToolResult<Value> {
-    args.deny_unknown(&["document_id", "max_width", "max_height"])?;
+    args.deny_unknown(&["document_id", "max_width", "max_height", "crop", "grid"])?;
     let document_id = args.str("document_id")?.to_owned();
     let max_width = args.opt_u32("max_width", 8, MAX_EDGE, DEFAULT_EDGE)?;
     let max_height = args.opt_u32("max_height", 8, MAX_EDGE, DEFAULT_EDGE)?;
+    let grid_step = parse_grid(&args)?;
 
     let entry = ctx.doc(&document_id)?;
     let (width, height) = entry.doc.dimensions();
+    let crop = parse_crop(&args, width, height)?;
     ctx.checkpoint("preview was cancelled before rendering")?;
     let snapshot = entry.doc.snapshot();
     let rendered = render_snapshot(
         &snapshot,
         width,
         height,
+        crop,
         max_width,
         max_height,
+        grid_step,
         ctx.cancel,
         ctx.progress,
     )?;
 
-    Ok(json!({
+    let mut payload = json!({
         "ok": true,
         "document_id": document_id,
         "width": rendered.out_width,
@@ -155,18 +270,29 @@ fn run(ctx: &mut Ctx<'_>, args: Args) -> ToolResult<Value> {
         "non_transparent_pixels": rendered.visible,
         "image": { "mimeType": "image/png", "data": crate::base64::encode(&rendered.png) },
         "note": "display proxy only: point-sampled and never upscaled; export for full resolution",
-    }))
+    });
+    render_extras(&mut payload, crop, grid_step, &rendered);
+    Ok(payload)
 }
 
 fn layer_run(ctx: &mut Ctx<'_>, args: Args) -> ToolResult<Value> {
-    args.deny_unknown(&["document_id", "layer_id", "max_width", "max_height"])?;
+    args.deny_unknown(&[
+        "document_id",
+        "layer_id",
+        "max_width",
+        "max_height",
+        "crop",
+        "grid",
+    ])?;
     let document_id = args.str("document_id")?.to_owned();
     let layer_id = args.u64("layer_id")?;
     let max_width = args.opt_u32("max_width", 8, MAX_EDGE, DEFAULT_EDGE)?;
     let max_height = args.opt_u32("max_height", 8, MAX_EDGE, DEFAULT_EDGE)?;
+    let grid_step = parse_grid(&args)?;
 
     let entry = ctx.doc(&document_id)?;
     let (width, height) = entry.doc.dimensions();
+    let crop = parse_crop(&args, width, height)?;
     let layer = entry.doc.layer(layer_id).ok_or_else(|| {
         ToolError::not_found(
             "layer_id",
@@ -191,13 +317,15 @@ fn layer_run(ctx: &mut Ctx<'_>, args: Args) -> ToolResult<Value> {
         &snapshot,
         width,
         height,
+        crop,
         max_width,
         max_height,
+        grid_step,
         ctx.cancel,
         ctx.progress,
     )?;
 
-    Ok(json!({
+    let mut payload = json!({
         "ok": true,
         "document_id": document_id,
         "layer_id": layer_id,
@@ -215,38 +343,70 @@ fn layer_run(ctx: &mut Ctx<'_>, args: Args) -> ToolResult<Value> {
         "non_transparent_pixels": rendered.visible,
         "image": { "mimeType": "image/png", "data": crate::base64::encode(&rendered.png) },
         "note": "raw layer content at normal blend and full fill; display proxy only",
-    }))
+    });
+    render_extras(&mut payload, crop, grid_step, &rendered);
+    Ok(payload)
 }
 
 /// Shared render path: size the proxy (never enlarging), point-sample the
-/// snapshot, straighten the premultiplied alpha and encode PNG.
+/// snapshot, straighten the premultiplied alpha, optionally overlay the
+/// coordinate grid and encode PNG.
+#[allow(clippy::too_many_arguments)]
 fn render_snapshot(
     snapshot: &DocumentSnapshot,
-    source_width: u32,
-    source_height: u32,
+    doc_width: u32,
+    doc_height: u32,
+    crop: Option<Crop>,
     max_width: u32,
     max_height: u32,
+    grid_step: Option<u32>,
     cancel: &CancellationToken,
     progress: &dyn ProgressSink,
 ) -> ToolResult<Rendered> {
+    let region = crop.unwrap_or(Crop {
+        x: 0.0,
+        y: 0.0,
+        width: f64::from(doc_width),
+        height: f64::from(doc_height),
+    });
     let scale = f64::min(
         f64::min(
-            max_width as f64 / f64::from(source_width),
-            max_height as f64 / f64::from(source_height),
+            max_width as f64 / region.width,
+            max_height as f64 / region.height,
         ),
         1.0,
     );
-    let out_width = ((f64::from(source_width) * scale).round() as u32).max(1);
-    let out_height = ((f64::from(source_height) * scale).round() as u32).max(1);
+    let out_width = ((region.width * scale).round() as u32).max(1);
+    let out_height = ((region.height * scale).round() as u32).max(1);
+
+    let grid = match grid_step {
+        Some(step) => {
+            let xs = grid_coordinates(step, region.x, region.width);
+            let ys = grid_coordinates(step, region.y, region.height);
+            if xs.len() > 512 || ys.len() > 512 {
+                return Err(ToolError::invalid(
+                    "grid",
+                    format!(
+                        "grid step {step} yields {} x {} lines for this region; at most 512 lines \
+                         per axis are allowed, use a larger step",
+                        xs.len(),
+                        ys.len()
+                    ),
+                ));
+            }
+            Some((xs, ys))
+        }
+        None => None,
+    };
 
     progress.report(0, Some(1), "rendering preview");
 
     let request = RenderRequest {
         region: Region {
-            x: 0.0,
-            y: 0.0,
-            width: f64::from(source_width),
-            height: f64::from(source_height),
+            x: region.x,
+            y: region.y,
+            width: region.width,
+            height: region.height,
         },
         width: out_width,
         height: out_height,
@@ -261,7 +421,19 @@ fn render_snapshot(
             .flat_map(|p| paint_render::display_pixel(*p))
             .collect(),
     };
-    let (straight, visible) = straighten(&premultiplied);
+    let (mut straight, visible) = straighten(&premultiplied);
+    if let Some((xs, ys)) = &grid {
+        overlay_grid(
+            &mut straight,
+            out_width,
+            out_height,
+            scale,
+            region.x,
+            region.y,
+            xs,
+            ys,
+        );
+    }
     let png = encode_png(&straight, out_width, out_height)?;
 
     progress.report(1, Some(1), "preview ready");
@@ -274,7 +446,60 @@ fn render_snapshot(
         revision: frame.revision,
         png,
         visible,
+        grid,
     })
+}
+
+/// Draw the coordinate grid into the straight-alpha RGBA8 buffer. Lines blend
+/// over the proxy with 55% magenta so they stay readable on light and dark art.
+#[allow(clippy::too_many_arguments)]
+fn overlay_grid(
+    rgba: &mut [u8],
+    width: u32,
+    height: u32,
+    scale: f64,
+    origin_x: f64,
+    origin_y: f64,
+    x_lines: &[f64],
+    y_lines: &[f64],
+) {
+    let width_usize = width as usize;
+    let height_usize = height as usize;
+    for &doc_x in x_lines {
+        let column = ((doc_x - origin_x) * scale).round() as i64;
+        if column < 0 || column >= width as i64 {
+            continue;
+        }
+        let column = column as usize;
+        for row in 0..height_usize {
+            let offset = (row * width_usize + column) * 4;
+            blend_grid_line(&mut rgba[offset..offset + 4]);
+        }
+    }
+    for &doc_y in y_lines {
+        let row = ((doc_y - origin_y) * scale).round() as i64;
+        if row < 0 || row >= height as i64 {
+            continue;
+        }
+        let start = row as usize * width_usize * 4;
+        for column in 0..width_usize {
+            let offset = start + column * 4;
+            blend_grid_line(&mut rgba[offset..offset + 4]);
+        }
+    }
+}
+
+fn blend_grid_line(pixel: &mut [u8]) {
+    const LINE: [f32; 3] = [255.0, 0.0, 255.0];
+    const ALPHA: f32 = 0.55;
+    let source_alpha = f32::from(pixel[3]) / 255.0;
+    let out_alpha = ALPHA + source_alpha * (1.0 - ALPHA);
+    for channel in 0..3 {
+        let straight = f32::from(pixel[channel]);
+        let value = (LINE[channel] * ALPHA + straight * source_alpha * (1.0 - ALPHA)) / out_alpha;
+        pixel[channel] = value.round().clamp(0.0, 255.0) as u8;
+    }
+    pixel[3] = (out_alpha * 255.0).round().clamp(0.0, 255.0) as u8;
 }
 
 fn render_error(error: RenderError) -> ToolError {

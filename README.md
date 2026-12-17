@@ -2,7 +2,7 @@
 
 DrawVerse 绘画内核的无界面 MCP Server（stdio transport）。它把内核 crate 作为库链接，
 对外暴露一组工具：创建/导入文档、图层编辑与混合模式、笔刷加载、压感描边、选区与填充、
-仿射变换、液化、撤销/重做、画布预览，以及 PNG / JPEG / WebP / ORA 导出。
+仿射变换、液化、撤销/重做、画布预览、参考图分析与描摹，以及 PNG / JPEG / WebP / ORA 导出。
 
 - 独立 crate，与 `DrawVerse/` 检出目录同级，不修改内核与 UI 源码。
 - 不依赖 Qt：不链接 Qt，不创建 QML 引擎，不初始化图形后端。`paint-ffi` 以
@@ -84,7 +84,7 @@ python install.py --no-build         # 复用已有产物，只做定位与验�
 
 ```bash
 cargo build
-cargo test                    # 24 个工具契约测试 + 4 个协议测试 + 7 个单元测试
+cargo test                    # 28 个工具契约测试 + 5 个协议测试 + 7 个单元测试
 cargo run --example pipeline  # 端到端：create → brush → stroke → export，并解码校验像素
 cargo run -- --self-check     # 不接客户端的一次性自检（含 preview），输出 JSON
 cargo run --                  # 启动 stdio MCP Server，等待 JSON-RPC
@@ -161,7 +161,7 @@ Windows 有本地实测记录，Linux / macOS 仅由 CI 覆盖。
 
 - `command` 必须是可执行文件的绝对路径，且不要经 shell 包装：stdout 承载协议帧。
 - 路径分隔符用 `/` 即可，Windows 同样接受。
-- 修改配置后重启 Claude Desktop。连接成功后工具列表应包含 29 个工具。
+- 修改配置后重启 Claude Desktop。连接成功后工具列表应包含 31 个工具。
 - 排障时添加 `--verbose`，诊断输出走 stderr，不影响协议。
 
 ### 其他 stdio MCP 客户端
@@ -181,7 +181,8 @@ Windows 有本地实测记录，Linux / macOS 仅由 CI 覆盖。
 ```
 
 实现的协议方法：`initialize`、`notifications/initialized`、`ping`、`tools/list`、
-`tools/call`、`logging/setLevel`、`exit`。协议版本协商支持 `2025-06-18`、`2025-03-26`、
+`tools/call`、`logging/setLevel`、`exit`。收到 `exit` 通知后进程立即以退出码 0 结束，
+不依赖客户端关闭 stdin。协议版本协商支持 `2025-06-18`、`2025-03-26`、
 `2024-11-05`。工具执行失败返回 `isError: true` 与结构化 JSON
 （`code` / `message` / `field` / `retryable` / `hint` / `details`），不产生 JSON-RPC
 协议错误。
@@ -216,8 +217,10 @@ Windows 有本地实测记录，Linux / macOS 仅由 CI 覆盖。
 | `selection_clear` | — | 清除选区。 |
 | `transform` | `matrix{a,b,c,d,e,f}`, `layer_id?`, `interpolation?` | 2×3 仿射：`x' = a·x + b·y + c`，`y' = d·x + e·y + f`，作用于图层当前四边形。 |
 | `liquify` | `tool`(push/bloat/twirl/reconstruct), `center`, `displacement?`, `radius?`, `strength?`, `density?`, `speed?` | 单个液化 dab。 |
-| `preview` | `document_id`, `max_width?`, `max_height?`(8..2048) | 渲染缩放后的画布快照，作为 MCP `image` 内容块返回 PNG；只读、不放大，仅用于查看，不是导出。 |
-| `layer_preview` | `layer_id`, `max_width?`, `max_height?`(8..2048) | 单独渲染一个图层的原始内容（普通混合、fill=1、无剪贴）：透明背景上只有该图层自身像素；蒙版渲染为不透明灰度缩略图（深 = 隐藏）；组仍合成其子树。返回 `layer_kind`（raster/mask/group/image）与同 `preview` 的代理字段。 |
+| `preview` | `document_id`, `max_width?`, `max_height?`(8..2048), `crop?`, `grid?` | 渲染缩放后的画布快照，作为 MCP `image` 内容块返回 PNG；只读、不放大，仅用于查看，不是导出。`crop`（`x/y/width/height`，文档像素，须在画布内）只渲染子矩形并按其尺寸定代理（小矩形即原生分辨率放大查看）；`grid`（步长，文档像素，1..=16384）叠加 1 px 品红坐标线，并在响应 `grid` 字段列出这些坐标（仅覆盖层，不进入文档与 `non_transparent_pixels`；最多 512 条线，超限报 `INVALID_ARGUMENT`）。 |
+| `layer_preview` | `layer_id`, `max_width?`, `max_height?`(8..2048), `crop?`, `grid?` | 单独渲染一个图层的原始内容（普通混合、fill=1、无剪贴）：透明背景上只有该图层自身像素；蒙版渲染为不透明灰度缩略图（深 = 隐藏）；组仍合成其子树。返回 `layer_kind`（raster/mask/group/image）与同 `preview` 的代理字段；`crop` / `grid` 语义与 `preview` 相同。 |
+| `analyze_reference` | `path`, `max_colors?`(2..32), `resolution?`(32..1024) | 只读分析本地图片（png/jpeg/webp/ora）：中位切分量化得到色板（hex、rgb、占比），返回原图与采样尺寸，以及主边 16 格、左上角原点的色板索引矩阵。 |
+| `trace_reference` | `document_id`, `path`, `style?`(flat/strokes), `layer_id?`, `resolution?`(32..1024), `colors?`, `min_area?`, `simplify?`, `max_regions?`, `brush?`, `stroke_count?`, `max_size?` | 按参考图绘制目标文档的栅格图层。`flat`：量化到 `colors` 色后对每个连通域提取外轮廓并用多边形选区填充（外层先画、孔洞后补），`min_area` 过滤小区域，`simplify` 为 Douglas-Peucker 容差，`max_regions` 限制块数；`strokes`：沿局部边缘方向分大/中/小三批（20%/30%/50%）落笔，`stroke_count`（3..=3000，默认 800）、`brush` 预设与 `max_size` 控制笔触。参考图拉伸到文档宽高比、铺白底、按 `resolution` 采样；完成后恢复文档选区。 |
 | `undo` | `document_id`, `steps?`(1..1000) | 按历史倒序回退已提交操作；历史耗尽时提前停止并返回 `exhausted: true`，不报错。 |
 | `redo` | `document_id`, `steps?`(1..1000) | 按顺序重放被撤销的操作；撤销后产生新编辑会丢弃 redo 栈。 |
 | `select_history` | `document_id`, `depth` | 一步跳到任意保留的历史位置（内核 `select_history`）：`depth` 从最旧保留状态起算，`0` 为最旧、当前 `history.undo` 为现在、更大值向前重做；上限 `undo + redo`。返回 `changed`、`previous_depth`、`depth`、`moved` 与 `actions`（顺序同逐步 undo/redo）。 |
@@ -258,6 +261,32 @@ Windows 有本地实测记录，Linux / macOS 仅由 CI 覆盖。
 
 在已有文件上继续工作时，把第 1 步替换为 `open_document`，其余步骤相同。
 
+### 参考图分析与描摹
+
+让客户端模型把一张参考图变成画布内容，有两条路：
+
+1. **程序化描摹**：`trace_reference` 直接按参考图绘制目标文档的栅格图层。
+   `style: "flat"` 输出色块轮廓（适合扁平插画、图标、剪影；参数 `colors` 控制色数、
+   `min_area` 过滤噪点、`max_regions` 控制块数）；`style: "strokes"` 输出分层笔触
+   （适合照片式构图，参数 `stroke_count`、`brush`、`max_size`）。两条路都会把参考图
+   拉伸到目标文档的宽高比并铺白底，完成后恢复文档选区。
+2. **模型主导的手绘**：`analyze_reference` 给出色板与 16 格索引矩阵，`preview` 的
+   `crop` / `grid` 让模型局部放大并读出坐标，再用 `stroke` / `fill` / 选区工具自己下笔。
+
+```jsonc
+{"name":"create_document","arguments":{"width":512,"height":512}}
+{"name":"analyze_reference","arguments":{"path":"ref.png","max_colors":6}}
+{"name":"trace_reference","arguments":{"document_id":"doc-1","path":"ref.png",
+  "style":"strokes","stroke_count":1000,"brush":"round-pressure"}}
+{"name":"preview","arguments":{"document_id":"doc-1","max_width":512}}
+{"name":"export","arguments":{"document_id":"doc-1","format":"png","path":"../out/traced.png"}}
+```
+
+`trace_reference` 的 `flat` 只保留连通色块的外轮廓，不保留纹理细节；`strokes` 是风格化
+笔触，不是像素级临摹；两者都不能还原参考图的透明通道（统一压白底）。`strokes` 每笔一条
+历史命令，笔数多时先通过 `create_document.max_history_commands` 或
+`--max-history-commands` 提高历史上限，避免最旧记录被裁剪。
+
 ### 长任务的取消与进度
 
 工具在独立执行线程上运行，协议线程同时可以应答 `ping`、`tools/list` 和取消通知。
@@ -293,7 +322,8 @@ Windows 有本地实测记录，Linux / macOS 仅由 CI 覆盖。
 | 并发 | 工具在独立执行线程上串行运行；协议线程保持响应 | 工具执行期间 `ping` / `tools/list` 仍即时应答，后续 `tools/call` 排队 |
 | 取消 | 协作式，只在工具的安全点生效 | `notifications/cancelled` 后：`stroke` 回滚未提交笔划；`export` 在提交点前取消则不落盘；`bucket_fill`、`liquify`、`transform`、选区等单次内核调用不可中断 |
 | 进度 | 需请求带 `_meta.progressToken` | 发出 `notifications/progress`，同一请求节流 100 ms；`stroke` 每 64 个采样点、`undo`/`redo` 每步、`export` 三个阶段、`preview` 开始与完成 |
-| `preview` / `layer_preview` | 点采样显示代理，上限 4096 像素/4,194,304 像素（本工具 8..2048 像素） | 仅供查看；保真与全分辨率以 `export` 为准；`layer_preview` 只发布单层原始内容（普通混合、fill=1、无剪贴），蒙版为不透明灰度缩略图 |
+| `preview` / `layer_preview` | 点采样显示代理，上限 4096 像素/4,194,304 像素（本工具 8..2048 像素）；`crop` 限定子矩形，`grid` 仅叠加坐标线 | 仅供查看；保真与全分辨率以 `export` 为准；`layer_preview` 只发布单层原始内容（普通混合、fill=1、无剪贴），蒙版为不透明灰度缩略图 |
+| `trace_reference` | `flat` 画的是连通色块轮廓多边形（每块一条选区命令 + 一条填充命令，`max_regions` 默认 256、上限 1024）；`strokes` 画的是按网格采样的分层笔触（每笔一条画笔命令） | 参考图被拉伸到目标宽高比，不保留透明（透明压白底）；`flat` 只描外轮廓、不描内部纹理，`strokes` 为风格化笔触而非精确还原；只作用于指定（或活动）栅格图层，完成后恢复选区，不生成矢量文件；每次运行都会新增历史命令，`strokes` 建议先用 `create_document.max_history_commands` 提高上限 |
 | 文档数量 | 上限 `--max-documents`（默认 8） | 超限返回 `RESOURCE_LIMIT` 并提示 `close_document` |
 | 历史 | 每文档内存态；单次 `undo`/`redo` 最多 1000 步 | 关闭文档即丢弃；`undo` 只恢复像素与选区，不恢复笔刷/液化工具状态 |
 | 历史裁剪 | 命令数上限默认 100，可用 `--max-history-commands` 或 `create_document.max_history_commands` 调整（1..=1000000）；字节上限固定 64 MiB（内核 `DocumentOptions` 默认） | 超过任一上限时按最旧优先裁剪，裁剪后边界记为 `truncated`，更早的操作无法回退；`document_info.history` 报告 `max_commands` / `max_bytes` / `disk_bytes` |
@@ -344,11 +374,12 @@ $ cargo build
 
 $ cargo test --locked
     test result: ok. 7 passed; 0 failed      # 单元测试 src/
-    test result: ok. 4 passed; 0 failed      # 协议测试 tests/protocol.rs
-    test result: ok. 24 passed; 0 failed     # 工具契约测试 tests/tools.rs
+    test result: ok. 5 passed; 0 failed      # 协议测试 tests/protocol.rs
+    test result: ok. 28 passed; 0 failed     # 工具契约测试 tests/tools.rs
 
 $ cargo run --example pipeline
-    png: ../out/pipeline.png, 24046 bytes, 512x512, non_white_pixels: 30359
+    {"ok": true, "png": "../out\\pipeline.png", "png_bytes": 24046, "png_size": [512, 512],
+     "non_white_pixels": 30359, "kernel_abi": "1.86", ...}
 
 $ cargo run -- --version
     mcp-server-for-drawverse 0.1.0 (kernel ABI 1.86)

@@ -189,8 +189,12 @@ impl McpServer {
                                 Action::Nothing => {}
                                 Action::Reply(reply) => write_frame(&mut out, &reply)?,
                                 Action::Exit => {
-                                    closing = true;
-                                    job_tx = None;
+                                    // `exit` ends the session: leave the receive loop so
+                                    // `run` returns and the process ends on its own. Waiting
+                                    // for stdin EOF would hang whenever the client keeps the
+                                    // pipe open; the detached reader and worker threads are
+                                    // torn down with the process.
+                                    return Ok(());
                                 }
                             }
                         }

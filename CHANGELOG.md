@@ -8,6 +8,26 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Added
 
+- `analyze_reference` — decode a local image (png/jpeg/webp/ora), sample it on
+  a bounded raster (`resolution` 32..=1024, default 256) and return a median-cut
+  palette (hex, rgb, share), the original and sampled dimensions, and a coarse
+  grid of palette indices (longer side 16 cells, top-left origin). Read-only.
+- `trace_reference` — paint a raster layer of a document from a reference
+  image. `style: "flat"` posterises to `colors` (2..=32), traces each
+  connected region's outer contour and fills it with polygon-selection bucket
+  fills, outer regions first so holes come back on top; `min_area`, `simplify`
+  (Douglas-Peucker tolerance) and `max_regions` bound the work. `style:
+  "strokes"` lays down layered painterly strokes along the local edge
+  direction, large to small, split 20% / 30% / 50% across three passes;
+  `stroke_count` (3..=3000, default 800), `brush` preset and `max_size` control
+  them. The reference is stretched to the document aspect ratio, flattened
+  over white and sampled at `resolution` (32..=1024, default 512);
+  the document selection is restored afterwards.
+- `preview` and `layer_preview` accept `crop` (`x`, `y`, `width`, `height` in
+  document pixels) to render a sub-rectangle at native resolution and `grid`
+  (step in document pixels) to overlay magenta coordinate lines and list them
+  in the reply's `grid` field. Neither the document nor
+  `non_transparent_pixels` includes the overlay.
 - `stroke` accepts per-call `size` (tip diameter in pixels, 1..=2000) and
   `spacing` (fraction of the diameter, 0.01..=0.5) overrides. The bridge maps
   them to the kernel's `Brush.radius` (`size / 2`, clamped to 0.5..=1000) and
@@ -141,13 +161,25 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   `logging/setLevel` is now handled (invalid levels return `-32602`), and `debug`
   enables stderr diagnostics.
 
+### Fixed
+
+- The `exit` notification now terminates the process on its own. The receive
+  loop used to keep waiting for stdin EOF after `exit`, so a client that left
+  the pipe open kept the server process alive until it was killed; dispatching
+  `exit` now returns from the loop immediately (detached reader/worker threads
+  end with the process) and the process exits with status 0. Covered by
+  `exit_notification_ends_the_process_without_closing_stdin` in
+  `tests/protocol.rs`.
+
 ### Documented
 
 - README spells out where the optional `DRAWVERSE_REPOSITORY` repository
   variable lives (Settings → Secrets and variables → Actions → Variables) and
   what to put in it, instead of only naming the variable.
 - README's verification record shows the real `cargo test --locked` counts
-  (currently 21 contract + 4 unit) instead of the stale `10 passed`.
+  (currently 28 contract + 5 protocol + 7 unit) instead of the stale `10 passed`.
+- README documents the reference-image workflow (`preview` with `crop` / `grid`,
+  `analyze_reference`, `trace_reference` flat and strokes) and its limits.
 - `docs/feasibility.md` records the pre-implementation probe: the headless,
   Qt-free `create → stroke → export` path and the programmatic pressure-point
   stroke both hold, with file/line evidence.

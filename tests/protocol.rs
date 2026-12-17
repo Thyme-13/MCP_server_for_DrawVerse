@@ -6,7 +6,7 @@ use serde_json::{json, Value};
 use std::io::{BufRead, BufReader, Write};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::mpsc::{self, Receiver};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 struct Client {
     child: Child,
@@ -80,6 +80,22 @@ impl Client {
             if reply.get("id") == Some(&id) {
                 return reply;
             }
+        }
+    }
+
+    /// Poll for process exit while keeping stdin open.
+    fn wait_for_exit(&mut self, timeout: Duration) -> std::process::ExitStatus {
+        let deadline = Instant::now() + timeout;
+        loop {
+            if let Some(status) = self.child.try_wait().expect("poll child") {
+                return status;
+            }
+            if Instant::now() >= deadline {
+                let _ = self.child.kill();
+                let _ = self.child.wait();
+                panic!("server did not exit within {timeout:?} of the exit notification");
+            }
+            std::thread::sleep(Duration::from_millis(20));
         }
     }
 }
@@ -168,7 +184,7 @@ fn initialize_negotiates_the_protocol_and_lists_every_tool() {
 
     let listed = client.request(json!({ "jsonrpc": "2.0", "id": 3, "method": "tools/list" }));
     let tools = listed["result"]["tools"].as_array().expect("tools array");
-    assert_eq!(tools.len(), 29);
+    assert_eq!(tools.len(), 31);
     assert_eq!(listed["result"]["nextCursor"], Value::Null);
 
     // An unsupported version falls back to the newest one this server speaks.
@@ -321,4 +337,25 @@ fn tool_failures_are_is_error_results_and_stroke_emits_progress_notifications() 
     let last = progress.last().expect("at least one progress frame");
     assert_eq!(last["params"]["progress"], 200.0);
     assert_eq!(last["params"]["message"], "stroke committed");
+}
+
+#[test]
+fn exit_notification_ends_the_process_without_closing_stdin() {
+    let mut client = Client::start(&[]);
+    let initialized = client.request(json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "initialize",
+        "params": { "protocolVersion": "2025-06-18" }
+    }));
+    assert_eq!(initialized["result"]["protocolVersion"], "2025-06-18");
+
+    client.send(json!({ "jsonrpc": "2.0", "method": "exit" }));
+    // stdin stays open on purpose: the server has to end the process itself
+    // rather than waiting for EOF on the pipe.
+    let status = client.wait_for_exit(Duration::from_secs(10));
+    assert!(
+        status.success(),
+        "a clean exit status is expected after the exit notification, got {status:?}"
+    );
 }

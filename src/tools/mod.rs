@@ -16,6 +16,7 @@ pub mod lifecycle;
 pub mod preview;
 pub mod selection;
 pub mod stroke;
+pub mod trace;
 pub mod transform;
 
 use crate::brushes::BrushLibrary;
@@ -132,6 +133,8 @@ pub fn tools() -> Vec<Tool> {
         transform::liquify_tool(),
         preview::tool(),
         preview::layer_tool(),
+        trace::analyze_tool(),
+        trace::trace_tool(),
         export::tool(),
     ]
 }

@@ -51,6 +51,8 @@ fn every_tool_is_registered_with_a_schema() {
         "liquify",
         "preview",
         "layer_preview",
+        "analyze_reference",
+        "trace_reference",
         "undo",
         "redo",
         "select_history",
@@ -2111,4 +2113,412 @@ fn layer_preview_renders_one_layer_and_reports_its_kind() {
     );
     assert_eq!(error["code"], "INVALID_ARGUMENT");
     assert_eq!(error["field"], "layer");
+}
+
+fn png_rgb(width: u32, height: u32, pixel: impl Fn(u32, u32) -> [u8; 4]) -> Vec<u8> {
+    use image::ImageEncoder;
+    let mut buffer = Vec::new();
+    let mut image = image::RgbaImage::new(width, height);
+    for y in 0..height {
+        for x in 0..width {
+            image.put_pixel(x, y, image::Rgba(pixel(x, y)));
+        }
+    }
+    image::codecs::png::PngEncoder::new(&mut buffer)
+        .write_image(
+            image.as_raw(),
+            width,
+            height,
+            image::ExtendedColorType::Rgba8,
+        )
+        .expect("encode png");
+    buffer
+}
+
+#[test]
+fn analyze_reference_returns_palette_and_index_grid() {
+    let mut bridge = bridge();
+    let dir = tempfile::tempdir().expect("temp dir");
+    let path = dir.path().join("half.png");
+    let bytes = png_rgb(64, 32, |x, _y| {
+        if x < 32 {
+            [255, 0, 0, 255]
+        } else {
+            [0, 0, 255, 255]
+        }
+    });
+    std::fs::write(&path, &bytes).expect("write reference");
+
+    let result = ok(
+        &mut bridge,
+        "analyze_reference",
+        json!({ "path": path.display().to_string(), "max_colors": 2, "resolution": 64 }),
+    );
+    assert_eq!(result["width"], 64);
+    assert_eq!(result["height"], 32);
+    assert_eq!(result["sample"]["width"], 64);
+    assert_eq!(result["sample"]["height"], 32);
+    let palette = result["palette"].as_array().expect("palette");
+    assert_eq!(palette.len(), 2);
+    let colors: Vec<&str> = palette
+        .iter()
+        .map(|entry| entry["color"].as_str().unwrap())
+        .collect();
+    assert!(
+        colors.contains(&"#FF0000") && colors.contains(&"#0000FF"),
+        "{colors:?}"
+    );
+    for entry in palette {
+        let share = entry["share"].as_f64().unwrap();
+        assert!((share - 0.5).abs() < 0.05, "{entry}");
+    }
+    let grid = &result["grid"];
+    assert_eq!(grid["cols"], 16);
+    assert_eq!(grid["rows"], 8, "cells follow the 2:1 aspect");
+    let cells = grid["cells"].as_array().unwrap();
+    assert_eq!(cells.len(), 8);
+    let red_index = palette
+        .iter()
+        .find(|entry| entry["color"] == "#FF0000")
+        .unwrap()["index"]
+        .clone();
+    let blue_index = palette
+        .iter()
+        .find(|entry| entry["color"] == "#0000FF")
+        .unwrap()["index"]
+        .clone();
+    assert_eq!(cells[0][0], red_index);
+    assert_eq!(cells[0][15], blue_index);
+    assert_eq!(cells[7][0], red_index);
+    assert_eq!(cells[7][15], blue_index);
+
+    let error = err(
+        &mut bridge,
+        "analyze_reference",
+        json!({ "path": path.display().to_string(), "max_colors": 1 }),
+    );
+    assert_eq!(error["code"], "INVALID_ARGUMENT");
+    assert_eq!(error["field"], "max_colors");
+    let error = err(
+        &mut bridge,
+        "analyze_reference",
+        json!({ "path": dir.path().join("missing.png").display().to_string() }),
+    );
+    assert_eq!(error["code"], "IO_ERROR");
+}
+
+#[test]
+fn trace_reference_flat_paints_outer_regions_then_holes() {
+    let mut bridge = bridge();
+    let dir = tempfile::tempdir().expect("temp dir");
+    let reference = dir.path().join("square.png");
+    let bytes = png_rgb(64, 64, |x, y| {
+        if (16..48).contains(&x) && (16..48).contains(&y) {
+            [255, 0, 0, 255]
+        } else {
+            [255, 255, 255, 255]
+        }
+    });
+    std::fs::write(&reference, &bytes).expect("write reference");
+    let doc = ok(
+        &mut bridge,
+        "create_document",
+        json!({ "width": 64, "height": 64 }),
+    );
+    let id = doc["document_id"].as_str().unwrap().to_owned();
+
+    let result = ok(
+        &mut bridge,
+        "trace_reference",
+        json!({
+            "document_id": id, "path": reference.display().to_string(),
+            "style": "flat", "colors": 2, "min_area": 4, "simplify": 0.5, "resolution": 64
+        }),
+    );
+    assert_eq!(result["style"], "flat");
+    assert_eq!(result["layer_id"], doc["active_layer_id"]);
+    assert_eq!(result["regions"]["painted"], 2, "{result}");
+    assert_eq!(result["regions"]["found"], 2);
+    assert_eq!(result["regions"]["dropped_small"], 0);
+    assert_eq!(result["regions"]["dropped_limit"], 0);
+    assert_eq!(result["selection_restored"], true);
+    assert!(
+        result["regions"]["points_total"].as_u64().unwrap() >= 8,
+        "{result}"
+    );
+
+    let exported = export_to(&mut bridge, &id, &dir.path().join("flat.png"));
+    let flat = image::load_from_memory(&exported)
+        .expect("decode flat export")
+        .to_rgba8();
+    assert_eq!(
+        flat.get_pixel(4, 4).0,
+        [255, 255, 255, 255],
+        "outer white region covers the canvas"
+    );
+    assert_eq!(
+        flat.get_pixel(32, 32).0,
+        [255, 0, 0, 255],
+        "the red square (a region nested in white) is painted on top"
+    );
+    assert_eq!(flat.get_pixel(20, 20).0, [255, 0, 0, 255]);
+    assert_eq!(flat.get_pixel(60, 60).0, [255, 255, 255, 255]);
+    let info = ok(&mut bridge, "document_info", json!({ "document_id": id }));
+    assert_eq!(
+        info["selection_enabled"], false,
+        "the selection must be restored after tracing"
+    );
+
+    // A flat trace onto a mask is rejected; so are bad arguments and layers.
+    let masked = ok(
+        &mut bridge,
+        "add_layer",
+        json!({ "document_id": id, "name": "m", "mask": true }),
+    );
+    let mask_id = masked["mask_layer_id"].as_u64().unwrap();
+    let path = reference.display().to_string();
+    let error = err(
+        &mut bridge,
+        "trace_reference",
+        json!({ "document_id": id, "path": path, "layer_id": mask_id }),
+    );
+    assert_eq!(error["code"], "INVALID_ARGUMENT");
+    assert_eq!(error["field"], "layer_id");
+    let error = err(
+        &mut bridge,
+        "trace_reference",
+        json!({ "document_id": id, "path": path, "style": "oil" }),
+    );
+    assert_eq!(error["code"], "INVALID_ARGUMENT");
+    assert_eq!(error["field"], "style");
+    let error = err(
+        &mut bridge,
+        "trace_reference",
+        json!({ "document_id": id, "path": path, "colors": 1 }),
+    );
+    assert_eq!(error["code"], "INVALID_ARGUMENT");
+    assert_eq!(error["field"], "colors");
+    let error = err(
+        &mut bridge,
+        "trace_reference",
+        json!({ "document_id": id, "path": path, "resolution": 8 }),
+    );
+    assert_eq!(error["code"], "INVALID_ARGUMENT");
+    assert_eq!(error["field"], "resolution");
+    let error = err(
+        &mut bridge,
+        "trace_reference",
+        json!({ "document_id": id, "path": path, "layer_id": 9999 }),
+    );
+    assert_eq!(error["code"], "NOT_FOUND");
+    assert_eq!(error["field"], "layer_id");
+    let error = err(
+        &mut bridge,
+        "trace_reference",
+        json!({ "document_id": id, "path": path, "style": "strokes", "brush": "nope" }),
+    );
+    assert_eq!(error["code"], "INVALID_ARGUMENT");
+    assert_eq!(error["field"], "brush");
+}
+
+#[test]
+fn trace_reference_strokes_paints_layered_brush_marks() {
+    let mut bridge = bridge();
+    let dir = tempfile::tempdir().expect("temp dir");
+    let reference = dir.path().join("duo.png");
+    let bytes = png_rgb(48, 48, |x, _y| {
+        if x < 24 {
+            [220, 30, 30, 255]
+        } else {
+            [30, 60, 220, 255]
+        }
+    });
+    std::fs::write(&reference, &bytes).expect("write reference");
+    let doc = ok(
+        &mut bridge,
+        "create_document",
+        json!({ "width": 48, "height": 48 }),
+    );
+    let id = doc["document_id"].as_str().unwrap().to_owned();
+    let blank = export_to(&mut bridge, &id, &dir.path().join("blank.png"));
+
+    let result = ok(
+        &mut bridge,
+        "trace_reference",
+        json!({
+            "document_id": id, "path": reference.display().to_string(),
+            "style": "strokes", "stroke_count": 24, "resolution": 48,
+            "brush": "round-pressure", "max_size": 10, "colors": 4
+        }),
+    );
+    assert_eq!(result["style"], "strokes");
+    assert_eq!(result["brush"], "round-pressure");
+    let passes = result["passes"].as_array().unwrap();
+    assert_eq!(passes.len(), 3);
+    let attempted = result["strokes"]["attempted"].as_u64().unwrap();
+    let drawn = result["strokes"]["drawn"].as_u64().unwrap();
+    assert!(attempted >= 24, "one stroke per grid cell: {attempted}");
+    assert_eq!(drawn, attempted);
+    assert_eq!(
+        passes
+            .iter()
+            .map(|pass| pass["drawn"].as_u64().unwrap())
+            .sum::<u64>(),
+        attempted
+    );
+    assert!(result["warnings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|warning| warning.as_str().unwrap().contains("ignored")));
+    assert!(result["warnings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|warning| warning.as_str().unwrap().contains("history")));
+
+    let painted = export_to(&mut bridge, &id, &dir.path().join("strokes.png"));
+    assert_ne!(painted, blank, "strokes must change the canvas");
+    let image = image::load_from_memory(&painted)
+        .expect("decode strokes export")
+        .to_rgba8();
+    let mut coloured = 0u64;
+    let mut left_red = 0u64;
+    let mut right_blue = 0u64;
+    for y in 0..48 {
+        for x in 0..48 {
+            let [r, g, b, a] = image.get_pixel(x, y).0;
+            if a > 0 && (r < 250 || g < 250 || b < 250) {
+                coloured += 1;
+                if x < 20 && i32::from(r) > i32::from(b) + 30 {
+                    left_red += 1;
+                }
+                if x > 28 && i32::from(b) > i32::from(r) + 30 {
+                    right_blue += 1;
+                }
+            }
+        }
+    }
+    assert!(
+        coloured > 100,
+        "strokes should cover much of the canvas: {coloured}"
+    );
+    assert!(left_red > 20, "left side carries red strokes: {left_red}");
+    assert!(
+        right_blue > 20,
+        "right side carries blue strokes: {right_blue}"
+    );
+}
+
+#[test]
+fn preview_crop_and_grid_overlay_metadata() {
+    let mut bridge = bridge();
+    let doc = ok(
+        &mut bridge,
+        "create_document",
+        json!({ "width": 160, "height": 80 }),
+    );
+    let id = doc["document_id"].as_str().unwrap().to_owned();
+
+    let cropped = ok(
+        &mut bridge,
+        "preview",
+        json!({
+            "document_id": id,
+            "crop": { "x": 40, "y": 20, "width": 80, "height": 40 },
+            "max_width": 512, "max_height": 512
+        }),
+    );
+    assert_eq!(cropped["width"], 80);
+    assert_eq!(cropped["height"], 40);
+    assert_eq!(cropped["scale"], 1.0);
+    assert_eq!(cropped["source_width"], 160);
+    assert_eq!(cropped["crop"]["x"], 40.0);
+    assert_eq!(cropped["crop"]["y"], 20.0);
+    assert_eq!(cropped["crop"]["width"], 80.0);
+    assert_eq!(cropped["crop"]["height"], 40.0);
+
+    let scaled = ok(
+        &mut bridge,
+        "preview",
+        json!({
+            "document_id": id,
+            "crop": { "x": 40, "y": 20, "width": 80, "height": 40 },
+            "max_width": 40
+        }),
+    );
+    assert_eq!(scaled["width"], 40);
+    assert_eq!(scaled["height"], 20);
+    assert_eq!(scaled["scale"], 0.5);
+
+    let gridded = ok(
+        &mut bridge,
+        "preview",
+        json!({
+            "document_id": id,
+            "crop": { "x": 0, "y": 0, "width": 75, "height": 30 },
+            "grid": 25, "max_width": 512
+        }),
+    );
+    assert_eq!(gridded["width"], 75);
+    assert_eq!(gridded["height"], 30);
+    assert_eq!(gridded["grid"]["step"], 25);
+    assert_eq!(gridded["grid"]["x"], json!([25.0, 50.0]));
+    assert_eq!(gridded["grid"]["y"], json!([25.0]));
+    let decoded =
+        image::load_from_memory(&base64_decode(gridded["image"]["data"].as_str().unwrap()))
+            .expect("decode gridded preview")
+            .to_rgba8();
+    let vertical_line = decoded.get_pixel(25, 5).0;
+    let horizontal_line = decoded.get_pixel(5, 25).0;
+    let plain = decoded.get_pixel(10, 5).0;
+    assert!(
+        vertical_line[0] > 200 && vertical_line[2] > 200 && vertical_line[1] < 160,
+        "vertical grid line must be magenta: {vertical_line:?}"
+    );
+    assert_eq!(horizontal_line, vertical_line);
+    assert_eq!(
+        plain,
+        [255, 255, 255, 255],
+        "pixels off the grid stay untouched: {plain:?}"
+    );
+
+    let error = err(
+        &mut bridge,
+        "preview",
+        json!({ "document_id": id, "crop": { "x": 200, "y": 0, "width": 10, "height": 10 } }),
+    );
+    assert_eq!(error["code"], "INVALID_ARGUMENT");
+    assert_eq!(error["field"], "crop.x");
+    let error = err(
+        &mut bridge,
+        "preview",
+        json!({ "document_id": id, "crop": { "x": 0, "y": 0, "width": 0, "height": 10 } }),
+    );
+    assert_eq!(error["code"], "INVALID_ARGUMENT");
+    assert_eq!(error["field"], "crop");
+    let error = err(
+        &mut bridge,
+        "preview",
+        json!({ "document_id": id, "grid": 0 }),
+    );
+    assert_eq!(error["code"], "INVALID_ARGUMENT");
+    assert_eq!(error["field"], "grid");
+
+    let wide = ok(
+        &mut bridge,
+        "create_document",
+        json!({ "width": 600, "height": 8 }),
+    );
+    let error = err(
+        &mut bridge,
+        "preview",
+        json!({ "document_id": wide["document_id"], "grid": 1, "max_width": 64 }),
+    );
+    assert_eq!(error["code"], "INVALID_ARGUMENT");
+    assert_eq!(error["field"], "grid");
+    assert!(error["message"]
+        .as_str()
+        .unwrap()
+        .contains("at most 512 lines"));
 }
